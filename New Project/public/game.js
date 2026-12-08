@@ -1,0 +1,472 @@
+﻿import { makeRenderer } from './renderer.js';
+
+const $ = id => document.getElementById(id);
+const keys = new Set();
+const touch = matchMedia('(pointer: coarse)').matches;
+const camera = { x: 0, y: 1.58, z: 0, yaw: 0, pitch: 0 };
+const others = new Map();
+const movement = { forward: 0, side: 0 };
+let code = new URLSearchParams(location.search).get('room') || '';
+let joined = null, maps, renderer, state, me, shownArena;
+let firing = false, tapShot = false, reload = false, lastFrame = 0;
+let hitUntil = 0, hurtUntil = 0, recoilUntil = 0, audioContext;
+let lastFeed = '';
+let session = 0;
+let admin = { required: false, authenticated: false };
+
+async function api(path, data) {
+  const response = await fetch('/api/' + path, data ? {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+    signal: AbortSignal.timeout(3500)
+  } : { signal: AbortSignal.timeout(3500) });
+  const result = await response.json();
+  if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
+  return result;
+}
+
+function showArena(name) {
+  if (name === shownArena) return;
+  renderer.arena(maps[name]);
+  shownArena = name;
+  $('map-name').textContent = name;
+}
+
+function shortTime(seconds) {
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+
+function apply(next) {
+  const prior = me;
+  const previous = state;
+  state = next;
+  me = next.players.find(p => p.id === next.self.id);
+  if (!prior || (!prior.hp && me.hp) || (previous.intermission && !next.intermission)) {
+    Object.assign(camera, { x: me.x, z: me.z, yaw: me.yaw, pitch: next.self.pitch });
+  }
+  showArena(next.arena);
+  $('hp').textContent = me.hp;
+  $('health').value = me.hp;
+  $('ammo').textContent = next.self.ammo;
+  $('reserve').textContent = ' / ' + next.self.reserve;
+  $('gun-name').textContent = me.weapon;
+  $('your-team').textContent = me.team + ' team';
+  $('your-team').className = me.team;
+  $('blue-score').textContent = next.score.blue;
+  $('orange-score').textContent = next.score.orange;
+  $('timer').textContent = shortTime(next.time);
+  $('ammo-status').textContent = next.self.reload ? 'Reloading…' : next.self.ammo ? '' :
+    next.self.reserve ? (touch ? 'Reload' : 'Press R to reload') : 'Out of ammo';
+  const winner = next.score.blue === next.score.orange ? 'Draw' :
+    next.score.blue > next.score.orange ? 'Blue wins' : 'Orange wins';
+  $('notice').textContent = next.intermission ? winner + ' · Next round in ' + next.intermission :
+    next.self.respawn ? 'Respawning in ' + Math.ceil(next.self.respawn) : '';
+  const feed = JSON.stringify(next.feed);
+  if (feed !== lastFeed) {
+    $('feed').replaceChildren(...next.feed.slice(-4).reverse().map(([winnerName, victim, team]) => {
+      const line = document.createElement('div');
+      const name = document.createElement('span');
+      name.textContent = winnerName;
+      name.className = team;
+      line.append(name, ' eliminated ' + victim);
+      return line;
+    }));
+    lastFeed = feed;
+  }
+  const now = performance.now();
+  if (previous) {
+    if (next.self.shot && next.self.shot !== previous.self.shot) {
+      recoilUntil = now + 105;
+      sound(.1, .25, false);
+    }
+    if (next.self.hits !== previous.self.hits) {
+      hitUntil = now + 185;
+      sound(.075, .13, true);
+    }
+    if (next.self.hurt !== previous.self.hurt) hurtUntil = now + 230;
+  }
+  const alive = new Set();
+  for (const player of next.players) {
+    if (!player.hp || player.id === me.id) continue;
+    alive.add(player.id);
+    const current = others.get(player.id);
+    if (current) {
+      current.moving = Math.hypot(player.x-current.target.x, player.z-current.target.z) > .013;
+      current.target = player;
+    } else {
+      others.set(player.id, { ...player, target: player, moving: false });
+    }
+  }
+  for (const id of others.keys()) {
+    if (!alive.has(id)) others.delete(id);
+  }
+}
+
+function enableSound() {
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (!Audio) return;
+  audioContext ??= new Audio();
+  audioContext.resume().catch(() => {});
+}
+
+function sound(length, level, hit) {
+  if (!audioContext || audioContext.state !== 'running') return;
+  const ac = audioContext, start = ac.currentTime;
+  const volume = ac.createGain();
+  volume.gain.setValueAtTime(level, start);
+  volume.gain.exponentialRampToValueAtTime(.001, start + length);
+  volume.connect(ac.destination);
+  if (hit) {
+    const tone = ac.createOscillator();
+    tone.frequency.setValueAtTime(740, start);
+    tone.frequency.exponentialRampToValueAtTime(440, start + length);
+    tone.connect(volume);
+    tone.start();
+    tone.stop(start + length);
+  } else {
+    const buffer = ac.createBuffer(1, Math.ceil(length * ac.sampleRate), ac.sampleRate);
+    const samples = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+    const noise = ac.createBufferSource(), filter = ac.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1600, start);
+    filter.frequency.exponentialRampToValueAtTime(200, start + length);
+    noise.buffer = buffer;
+    noise.connect(filter).connect(volume);
+    noise.start();
+  }
+}
+
+function controlActive() {
+  return joined && $('share').hidden && (touch || document.pointerLockElement === $('scene'));
+}
+
+function input() {
+  if (!controlActive()) return { yaw: camera.yaw, pitch: camera.pitch };
+  const result = {
+    yaw: camera.yaw, pitch: camera.pitch,
+    forward: Number(keys.has('KeyW')) - Number(keys.has('KeyS')) + movement.forward,
+    side: Number(keys.has('KeyD')) - Number(keys.has('KeyA')) + movement.side,
+    sprint: keys.has('ShiftLeft') || keys.has('ShiftRight'), fire: firing || tapShot, reload
+  };
+  tapShot = reload = false;
+  return result;
+}
+
+async function sync(generation) {
+  if (!joined || generation !== session) return;
+  const start = performance.now();
+  try {
+    const next = await api('play', { ...joined, ...input() });
+    if (generation !== session) return;
+    apply(next);
+  } catch (error) {
+    if (generation !== session) return;
+    if (error.status === 401 || error.status === 404) {
+      return leave(error.message);
+    }
+    $('notice').textContent = 'Connection interrupted. Reconnecting…';
+  }
+  setTimeout(() => sync(generation), Math.max(0, 45 - (performance.now() - start)));
+}
+
+function render(now) {
+  const dt = Math.min(.065, (now - lastFrame) / 1000);
+  lastFrame = now;
+  const time = now / 1000;
+  if (joined && me) {
+    const blend = 1 - Math.exp(-dt * 25);
+    camera.x += (me.x - camera.x) * blend;
+    camera.z += (me.z - camera.z) * blend;
+    for (const avatar of others.values()) {
+      avatar.x += (avatar.target.x - avatar.x) * blend;
+      avatar.z += (avatar.target.z - avatar.z) * blend;
+      avatar.yaw += wrap(avatar.target.yaw - avatar.yaw) * blend;
+    }
+    $('reticle').classList.toggle('hit', now < hitUntil);
+    $('damage').classList.toggle('hit', now < hurtUntil);
+    const moving = keys.has('KeyW') || keys.has('KeyA') || keys.has('KeyS') || keys.has('KeyD') ||
+      Math.hypot(movement.side, movement.forward) > .1;
+    const gun = me.hp ? { name: me.weapon, recoil: Math.max(0, (recoilUntil-now)/105),
+      reload: Math.min(1, state.self.reload * 4), moving } : null;
+    renderer.render(camera, others.values(), time, gun);
+  } else {
+    renderer.render({ x: 12.2 + Math.sin(time*.21)*3, y: 6.3, z: 3.0,
+      yaw: -.10 + Math.sin(time*.21)*.18, pitch: -.34 }, [], time, null);
+  }
+  requestAnimationFrame(render);
+}
+
+function wrap(angle) {
+  return Math.atan2(Math.sin(angle), Math.cos(angle));
+}
+
+function aim(dx, dy, sensitivity) {
+  camera.yaw = wrap(camera.yaw + dx * sensitivity);
+  camera.pitch = Math.max(-1.25, Math.min(1.25, camera.pitch - dy * sensitivity));
+}
+
+function clearInput() {
+  keys.clear();
+  firing = tapShot = reload = false;
+  movement.forward = movement.side = 0;
+  $('stick').firstElementChild.style.transform = '';
+}
+
+function updatePause() {
+  $('pause').hidden = !joined || touch || !$('share').hidden || document.pointerLockElement === $('scene');
+}
+
+$('resume').addEventListener('click', async () => {
+  enableSound();
+  try {
+    await $('scene').requestPointerLock();
+  } catch {
+    $('capture-status').textContent = 'Mouse capture was blocked. Click Capture mouse to try again.';
+  }
+});
+document.addEventListener('pointerlockchange', () => {
+  clearInput();
+  $('capture-status').textContent = '';
+  updatePause();
+});
+document.addEventListener('pointerlockerror', () => {
+  $('capture-status').textContent = 'Mouse capture was blocked. Click Capture mouse to try again.';
+});
+document.addEventListener('mousemove', event => {
+  if (!touch && controlActive()) aim(event.movementX, event.movementY, .00245);
+});
+document.addEventListener('mousedown', event => {
+  if (!touch && controlActive() && event.button === 0) firing = tapShot = true;
+});
+document.addEventListener('mouseup', () => { firing = false; });
+document.addEventListener('keydown', event => {
+  if (!controlActive()) return;
+  keys.add(event.code);
+  if (event.code === 'KeyR' && !event.repeat) reload = true;
+});
+document.addEventListener('keyup', event => keys.delete(event.code));
+window.addEventListener('blur', clearInput);
+
+function drag(element, onMove, onRelease) {
+  let pointer = null, lastX, lastY;
+  element.addEventListener('pointerdown', event => {
+    if (!controlActive() || pointer !== null) return;
+    pointer = event.pointerId;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    element.setPointerCapture(pointer);
+    onMove(lastX, lastY, 0, 0);
+  });
+  element.addEventListener('pointermove', event => {
+    if (event.pointerId !== pointer) return;
+    onMove(event.clientX, event.clientY, event.clientX-lastX, event.clientY-lastY);
+    lastX = event.clientX;
+    lastY = event.clientY;
+  });
+  element.addEventListener('lostpointercapture', () => {
+    pointer = null;
+    onRelease();
+  });
+}
+drag($('stick'), (x, y) => {
+  const bounds = $('stick').getBoundingClientRect();
+  const dx = x - bounds.left - bounds.width / 2;
+  const dy = y - bounds.top - bounds.height / 2;
+  const scale = Math.max(34, Math.hypot(dx, dy));
+  movement.side = dx / scale;
+  movement.forward = -dy / scale;
+  $('stick').firstElementChild.style.transform = 'translate(' + movement.side*34 + 'px,' + -movement.forward*34 + 'px)';
+}, () => {
+  movement.side = movement.forward = 0;
+  $('stick').firstElementChild.style.transform = '';
+});
+drag($('look'), (_x, _y, dx, dy) => aim(dx, dy, .0047), () => {});
+$('touch-fire').addEventListener('pointerdown', event => {
+  if (!controlActive()) return;
+  $('touch-fire').setPointerCapture(event.pointerId);
+  firing = tapShot = true;
+});
+$('touch-fire').addEventListener('lostpointercapture', () => { firing = false; });
+$('touch-reload').addEventListener('click', () => { reload = true; });
+
+function roomView() {
+  const needsLogin = !code && admin.required && !admin.authenticated;
+  $('admin-login').hidden = !needsLogin;
+  $('admin-bar').hidden = !!code || !admin.authenticated;
+  $('setup').hidden = needsLogin;
+  $('arena').disabled = !!code;
+  $('clear-invite').hidden = !code;
+  $('enter').textContent = code ? 'Join room & deploy' : 'Create room & deploy';
+}
+
+$('admin-login').addEventListener('submit', async event => {
+  event.preventDefault();
+  $('sign-in').disabled = true;
+  $('admin-status').textContent = '';
+  try {
+    await api('admin/login', { username: $('admin-user').value, password: $('admin-password').value });
+    $('admin-password').value = '';
+    admin.authenticated = true;
+    roomView();
+    $('name').focus();
+  } catch (error) {
+    $('admin-status').textContent = error.message;
+  } finally {
+    $('sign-in').disabled = false;
+  }
+});
+
+$('sign-out').addEventListener('click', async () => {
+  $('sign-out').disabled = true;
+  try {
+    await api('admin/logout', {});
+    admin.authenticated = false;
+    roomView();
+  } catch (error) {
+    $('lobby-status').textContent = error.message;
+  } finally {
+    $('sign-out').disabled = false;
+  }
+});
+
+$('arena').addEventListener('change', () => showArena($('arena').value));
+$('clear-invite').addEventListener('click', () => {
+  code = '';
+  history.replaceState(null, '', location.pathname);
+  roomView();
+  $('lobby-status').textContent = '';
+  $('enter').disabled = false;
+});
+
+$('setup').addEventListener('submit', async event => {
+  event.preventDefault();
+  if ($('enter').disabled || (!code && admin.required && !admin.authenticated)) return;
+  $('enter').disabled = true;
+  $('lobby-status').textContent = '';
+  enableSound();
+  const arena = $('arena').value;
+  try {
+    if (!code) {
+      ({ code } = await api('create', { arena }));
+      history.replaceState(null, '', '?room=' + encodeURIComponent(code));
+      roomView();
+    }
+    const data = await api('join', {
+      code, name: $('name').value, team: new FormData($('setup')).get('team'),
+      body: $('body').value, outfit: $('outfit').value, weapon: $('weapon').value
+    });
+    joined = { code, token: data.token };
+    $('lobby').hidden = true;
+    $('hud').hidden = false;
+    $('touch').hidden = !touch;
+    $('share').hidden = true;
+    hitUntil = hurtUntil = recoilUntil = 0;
+    apply(data.state);
+    updatePause();
+    sync(++session);
+  } catch (error) {
+    if (!code && error.status === 401) {
+      admin = { required: true, authenticated: false };
+      $('admin-status').textContent = error.message;
+      roomView();
+    } else {
+      $('lobby-status').textContent = error.message;
+    }
+  } finally {
+    $('enter').disabled = false;
+  }
+});
+
+function leave(reason = '') {
+  const previous = joined;
+  joined = state = me = null;
+  session += 1;
+  if (previous) api('leave', previous).catch(() => {});
+  if (document.pointerLockElement) document.exitPointerLock();
+  clearInput();
+  others.clear();
+  $('hud').hidden = $('share').hidden = true;
+  $('lobby').hidden = false;
+  $('lobby-status').textContent = reason;
+}
+
+$('leave').addEventListener('click', () => leave());
+window.addEventListener('pagehide', () => {
+  if (joined) navigator.sendBeacon('/api/leave', JSON.stringify(joined));
+});
+
+function setLink() {
+  const url = new URL(location.href);
+  url.search = '?room=' + encodeURIComponent(code);
+  if ($('address').value) url.hostname = $('address').value;
+  $('link').value = url.href;
+  $('copy-status').textContent = '';
+}
+
+async function invite() {
+  if (document.pointerLockElement) document.exitPointerLock();
+  clearInput();
+  $('share').hidden = false;
+  updatePause();
+  $('address').replaceChildren();
+  $('address-field').hidden = true;
+  setLink();
+  if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+    try {
+      const data = await api('host');
+      const addresses = data.addresses;
+      $('address').replaceChildren(...addresses.map(address => new Option(address, address)));
+      $('address-field').hidden = addresses.length < 2;
+      setLink();
+      if (!addresses.length) $('copy-status').textContent = 'No LAN address was detected on this host.';
+    } catch {
+      $('copy-status').textContent = 'LAN address unavailable. Use a LAN URL printed by the server.';
+    }
+  }
+}
+$('invite').addEventListener('click', invite);
+$('address').addEventListener('change', setLink);
+$('close-share').addEventListener('click', () => {
+  $('share').hidden = true;
+  updatePause();
+});
+$('copy').addEventListener('click', async () => {
+  try {
+    if (navigator.clipboard) await navigator.clipboard.writeText($('link').value);
+    else {
+      $('link').select();
+      if (!document.execCommand('copy')) throw new Error();
+    }
+    $('copy-status').textContent = 'Room link copied.';
+  } catch {
+    $('link').select();
+    $('copy-status').textContent = 'Select and copy the room link.';
+  }
+});
+
+async function init() {
+  roomView();
+  try {
+    renderer = makeRenderer($('scene'));
+    [maps, admin] = await Promise.all([
+      fetch('maps.json').then(response => response.json()),
+      api('admin')
+    ]);
+    roomView();
+    showArena($('arena').value);
+    requestAnimationFrame(render);
+    if (code) {
+      const room = await api('room?code=' + encodeURIComponent(code));
+      $('arena').value = room.arena;
+      showArena(room.arena);
+      $('lobby-status').textContent = room.count + (room.count === 1 ? ' player in this room.' : ' players in this room.');
+    }
+    $('enter').disabled = false;
+  } catch (error) {
+    $('lobby-status').textContent = error.message;
+  }
+}
+
+init();

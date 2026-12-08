@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: crossline
+    runtime: python
+    plan: free
+    buildCommand: python --version
+    startCommand: python -B server.py
+    healthCheckPath: /
+    envVars:
+      - key: CROSSLINE_REQUIRE_ADMIN
+        value: "1"
+      - key: CROSSLINE_ADMIN_USERNAME
+        value: admin
+      - key: CROSSLINE_ADMIN_PASSWORD
+        sync: false

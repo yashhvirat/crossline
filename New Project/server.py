@@ -1,0 +1,366 @@
+import argparse
+import json
+import math
+import os
+import secrets
+import socket
+import threading
+import time
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import CookieError, SimpleCookie
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+PUBLIC = Path(__file__).resolve().parent / 'public'
+MAPS = json.loads((PUBLIC / 'maps.json').read_text())
+WEAPONS = {
+    'Carbine': dict(mag=30, reserve=90, damage=24, delay=.13, reload=1.45, range=28),
+    'SMG': dict(mag=24, reserve=96, damage=19, delay=.085, reload=1.15, range=18),
+    'Scout': dict(mag=8, reserve=32, damage=55, delay=.55, reload=1.8, range=35),
+}
+TEAMS = ('blue', 'orange')
+SPAWNS = {'blue': [(1.7, 5), (1.7, 10.5), (1.7, 16)],
+          'orange': [(22.3, 16), (22.3, 10.5), (22.3, 5)]}
+MATCH_SECONDS = 300
+ROOMS = {}
+LOCK = threading.Lock()
+ADMIN_USERNAME = os.environ.get('CROSSLINE_ADMIN_USERNAME', 'admin')
+ADMIN_PASSWORD = os.environ.get('CROSSLINE_ADMIN_PASSWORD', '')
+HOSTED = os.environ.get('CROSSLINE_REQUIRE_ADMIN') == '1' or os.environ.get('RENDER') == 'true'
+ADMIN_COOKIE = 'crossline_admin'
+SESSION_SECONDS = 8 * 60 * 60
+ADMIN_SESSIONS = {}
+LOGIN_FAILURES = []
+
+
+def reset_player(player, slot, now):
+    player['x'], player['z'] = SPAWNS[player['team']][slot % 3]
+    player['z'] += (0, -.7, .7, 1.4)[slot // 3]
+    player.update(yaw=math.pi / 2 if player['team'] == 'blue' else -math.pi / 2,
+                  pitch=0, hp=100, reload_until=0, dead_until=0, last_shot=0,
+                  protected_until=now + 1, updated=now)
+    gun = WEAPONS[player['weapon']]
+    player.update(ammo=gun['mag'], reserve=gun['reserve'])
+
+
+def blocked(arena, x, z, radius=.24):
+    if not radius < x < 24 - radius or not radius < z < 21 - radius:
+        return True
+    return any(a - radius < x < a + w + radius and b - radius < z < b + d + radius
+               for a, b, w, d in arena['walls'] + arena['cover'])
+
+
+def ray_box(origin, direction, lower, upper):
+    entry, leave = 0, float('inf')
+    for o, d, lo, hi in zip(origin, direction, lower, upper):
+        if abs(d) < 1e-8:
+            if not lo <= o <= hi:
+                return float('inf')
+            continue
+        a, b = sorted(((lo - o) / d, (hi - o) / d))
+        entry, leave = max(entry, a), min(leave, b)
+        if entry > leave:
+            return float('inf')
+    return entry
+
+
+def shoot(room, player, now):
+    gun = WEAPONS[player['weapon']]
+    if not player['ammo'] or player['reload_until'] or now - player['last_shot'] < gun['delay']:
+        return
+    player['last_shot'] = now
+    player['ammo'] -= 1
+    origin = (player['x'], 1.58, player['z'])
+    yaw, pitch = player['yaw'], player['pitch']
+    direction = (math.sin(yaw) * math.cos(pitch), math.sin(pitch), math.cos(yaw) * math.cos(pitch))
+    distance = gun['range']
+    arena = MAPS[room['arena']]
+    for boxes, height in ((arena['walls'], 3.35), (arena['cover'], 1.24)):
+        for x, z, w, d in boxes:
+            distance = min(distance, ray_box(origin, direction, (x, 0, z), (x+w, height, z+d)))
+    target = None
+    for other in room['players'].values():
+        if not other['hp'] or other['team'] == player['team'] or other['protected_until'] > now:
+            continue
+        x, z = other['x'], other['z']
+        hit = ray_box(origin, direction, (x-.32, .05, z-.32), (x+.32, 1.82, z+.32))
+        if hit < distance:
+            target, distance = other, hit
+    if target:
+        target['hp'] = max(0, target['hp'] - gun['damage'])
+        target['hurt'] += 1
+        player['hits'] += 1
+        if not target['hp']:
+            target['deaths'] += 1
+            target['dead_until'] = now + 3
+            player['kills'] += 1
+            room['score'][player['team']] += 1
+            room['feed'].append([player['name'], target['name'], player['team']])
+            room['feed'] = room['feed'][-5:]
+
+
+def advance(room, now):
+    for token in list(room['players']):
+        if now - room['players'][token]['seen'] > 15:
+            del room['players'][token]
+    if now >= room['end'] + 8:
+        room.update(end=now + MATCH_SECONDS, score=dict.fromkeys(TEAMS, 0), feed=[])
+        for p in room['players'].values():
+            p.update(kills=0, deaths=0)
+            reset_player(p, p['slot'], now)
+    if now >= room['end']:
+        return
+    for p in room['players'].values():
+        if p['dead_until'] and now >= p['dead_until']:
+            reset_player(p, p['slot'], now)
+        if p['reload_until'] and now >= p['reload_until']:
+            amount = min(WEAPONS[p['weapon']]['mag'] - p['ammo'], p['reserve'])
+            p['ammo'] += amount
+            p['reserve'] -= amount
+            p['reload_until'] = 0
+
+
+def number(data, key, lo, hi):
+    value = data.get(key, 0)
+    return max(lo, min(hi, value)) if type(value) in (float, int) and math.isfinite(value) else 0
+
+
+def input_player(room, p, data, now):
+    dt = min(.12, now - p['updated'])
+    p.update(updated=now, seen=now)
+    if not p['hp'] or now >= room['end']:
+        return
+    p['yaw'] = number(data, 'yaw', -math.pi, math.pi)
+    p['pitch'] = number(data, 'pitch', -1.25, 1.25)
+    forward, side = number(data, 'forward', -1, 1), number(data, 'side', -1, 1)
+    speed = (5.4 if data.get('sprint') is True else 3.65) * dt / max(1, math.hypot(forward, side))
+    s, c = math.sin(p['yaw']), math.cos(p['yaw'])
+    x = p['x'] + (s * forward + c * side) * speed
+    z = p['z'] + (c * forward - s * side) * speed
+    arena = MAPS[room['arena']]
+    if not blocked(arena, x, p['z']):
+        p['x'] = x
+    if not blocked(arena, p['x'], z):
+        p['z'] = z
+    gun = WEAPONS[p['weapon']]
+    if data.get('reload') is True and not p['reload_until'] and p['reserve'] and p['ammo'] < gun['mag']:
+        p['reload_until'] = now + gun['reload']
+    if data.get('fire') is True:
+        shoot(room, p, now)
+
+
+PUBLIC_FIELDS = ('id', 'name', 'team', 'body', 'outfit', 'weapon', 'x', 'z', 'yaw', 'hp', 'kills', 'deaths')
+
+
+def snapshot(room, p, now):
+    return dict(arena=room['arena'], score=room['score'], time=max(0, math.ceil(room['end']-now)),
+                intermission=max(0, math.ceil(room['end']+8-now)) if now >= room['end'] else 0,
+                feed=room['feed'], players=[{k: q[k] for k in PUBLIC_FIELDS}
+                                           for q in room['players'].values()],
+                self=dict(id=p['id'], ammo=p['ammo'], reserve=p['reserve'], hits=p['hits'],
+                          hurt=p['hurt'], shot=p['last_shot'], pitch=p['pitch'],
+                          reload=max(0, p['reload_until']-now), respawn=max(0, p['dead_until']-now)))
+
+
+class Handler(SimpleHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def __init__(self, *args, **kwargs):
+        args[0].setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        args[0].settimeout(15)
+        super().__init__(*args, directory=str(PUBLIC), **kwargs)
+
+    def log_message(self, format, *args):
+        if not self.path.startswith('/api/'):
+            super().log_message(format, *args)
+
+    def reply(self, data, status=200, cookie=None):
+        body = json.dumps(data, allow_nan=False).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Cache-Control', 'no-store')
+        if cookie is not None:
+            self.send_header('Set-Cookie', cookie)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def admin_token(self):
+        try:
+            cookie = SimpleCookie(self.headers.get('Cookie', ''))
+        except CookieError:
+            return ''
+        return cookie[ADMIN_COOKIE].value if ADMIN_COOKIE in cookie else ''
+
+    def admin_cookie(self, value, age):
+        secure = '; Secure' if HOSTED else ''
+        return f'{ADMIN_COOKIE}={value}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict{secure}'
+
+    def admin_action(self, path, data, now):
+        if path == '/api/admin/logout':
+            ADMIN_SESSIONS.pop(self.admin_token(), None)
+            return {}, 200, self.admin_cookie('', 0)
+        if not ADMIN_PASSWORD:
+            return dict(error='Admin sign-in is not configured.'), 404, None
+        LOGIN_FAILURES[:] = [failure for failure in LOGIN_FAILURES if now - failure < 60]
+        if len(LOGIN_FAILURES) >= 8:
+            return dict(error='Too many sign-in attempts. Try again in a minute.'), 429, None
+        username, password = data.get('username'), data.get('password')
+        valid_user = isinstance(username, str) and secrets.compare_digest(
+            username.encode('utf-8', errors='replace'), ADMIN_USERNAME.encode())
+        valid_password = isinstance(password, str) and secrets.compare_digest(
+            password.encode('utf-8', errors='replace'), ADMIN_PASSWORD.encode())
+        if not (valid_user and valid_password):
+            LOGIN_FAILURES.append(now)
+            return dict(error='Invalid admin username or password.'), 401, None
+        LOGIN_FAILURES.clear()
+        for token, expiry in list(ADMIN_SESSIONS.items()):
+            if expiry <= now:
+                del ADMIN_SESSIONS[token]
+        ADMIN_SESSIONS.pop(self.admin_token(), None)
+        if len(ADMIN_SESSIONS) >= 32:
+            del ADMIN_SESSIONS[min(ADMIN_SESSIONS, key=ADMIN_SESSIONS.get)]
+        token = secrets.token_urlsafe(32)
+        ADMIN_SESSIONS[token] = now + SESSION_SECONDS
+        return dict(authenticated=True), 200, self.admin_cookie(token, SESSION_SECONDS)
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path == '/api/admin':
+            with LOCK:
+                authenticated = ADMIN_SESSIONS.get(self.admin_token(), 0) > time.monotonic()
+            self.reply(dict(required=bool(ADMIN_PASSWORD), authenticated=authenticated))
+            return
+        if url.path == '/api/host':
+            self.reply(dict(addresses=[] if HOSTED else lan_addresses()))
+            return
+        if url.path != '/api/room':
+            return super().do_GET()
+        code = parse_qs(url.query).get('code', [''])[0]
+        with LOCK:
+            room = ROOMS.get(code)
+            if room:
+                advance(room, time.monotonic())
+                data = dict(arena=room['arena'], count=len(room['players']))
+            else:
+                data = dict(error='Room not found. Check the invitation link.')
+        self.reply(data, 200 if room else 404)
+
+    def do_POST(self):
+        try:
+            length = int(self.headers.get('Content-Length', 0))
+            if not 0 < length <= 4096:
+                raise ValueError
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError
+            path = urlsplit(self.path).path
+            admin_route = path in ('/api/admin/login', '/api/admin/logout')
+            if (admin_route or path == '/api/create') and self.headers.get_content_type() != 'application/json':
+                self.reply(dict(error='Expected an application/json request.'), 415)
+                return
+            with LOCK:
+                now = time.monotonic()
+                cookie = None
+                if admin_route:
+                    result, status, cookie = self.admin_action(path, data, now)
+                else:
+                    result, status = self.action(path, data, now)
+                result = json.loads(json.dumps(result))
+            self.reply(result, status, cookie)
+        except (ValueError, TypeError, OverflowError, UnicodeError):
+            self.close_connection = True
+            self.reply(dict(error='Invalid request.'), 400)
+        except (ConnectionError, TimeoutError):
+            pass
+
+    def action(self, path, data, now):
+        if path == '/api/create':
+            if ADMIN_PASSWORD and ADMIN_SESSIONS.get(self.admin_token(), 0) <= now:
+                return dict(error='Sign in as admin to create a room.'), 401
+            arena = data.get('arena')
+            if not isinstance(arena, str) or arena not in MAPS:
+                return dict(error='Choose a valid arena.'), 400
+            for code, room in list(ROOMS.items()):
+                advance(room, now)
+                if not room['players'] and now - room['active'] > 1800:
+                    del ROOMS[code]
+            if len(ROOMS) >= 128:
+                return dict(error='The server has reached its room limit.'), 503
+            code = secrets.token_hex(4)
+            ROOMS[code] = dict(arena=arena, players={}, end=now+MATCH_SECONDS, active=now,
+                               score=dict.fromkeys(TEAMS, 0), feed=[])
+            return dict(code=code), 200
+        code = data.get('code')
+        room = ROOMS.get(code) if isinstance(code, str) else None
+        if room is None:
+            return dict(error='Room not found. Check the invitation link.'), 404
+        advance(room, now)
+        if path == '/api/join':
+            if len(room['players']) >= 12:
+                return dict(error='This room is full.'), 409
+            team, body, outfit, weapon = (data.get(k) for k in ('team', 'body', 'outfit', 'weapon'))
+            if (team not in TEAMS or body not in ('Woman', 'Man') or outfit not in ('Field', 'Urban', 'Sand')
+                    or not isinstance(weapon, str) or weapon not in WEAPONS):
+                return dict(error='Invalid loadout.'), 400
+            if not room['players']:
+                room.update(end=now+MATCH_SECONDS, score=dict.fromkeys(TEAMS, 0), feed=[])
+            name = data.get('name')
+            name = name.strip()[:20] if isinstance(name, str) else ''
+            token = secrets.token_urlsafe(24)
+            used_slots = {p['slot'] for p in room['players'].values() if p['team'] == team}
+            slot = next(i for i in range(12) if i not in used_slots)
+            p = dict(id=secrets.token_hex(5), name=name or 'Operator', team=team, slot=slot,
+                     body=body, outfit=outfit, weapon=weapon, hits=0, hurt=0, kills=0, deaths=0, seen=now)
+            reset_player(p, slot, now)
+            room['players'][token] = p
+            room['active'] = now
+            return dict(token=token, state=snapshot(room, p, now)), 200
+        token = data.get('token')
+        p = room['players'].get(token) if isinstance(token, str) else None
+        if not p:
+            return dict(error='Session expired. Rejoin the room.'), 401
+        room['active'] = now
+        if path == '/api/leave':
+            del room['players'][token]
+            return {}, 200
+        if path == '/api/play':
+            input_player(room, p, data, now)
+            return snapshot(room, p, now), 200
+        return dict(error='Unknown endpoint.'), 404
+
+
+def lan_addresses():
+    addresses = set()
+    try:
+        addresses.update(socket.gethostbyname_ex(socket.gethostname())[2])
+    except OSError:
+        pass
+    addresses = {address for address in addresses if not address.startswith(('127.', '169.254.'))}
+    preferred = None
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+            route.connect(('192.0.2.1', 9))
+            preferred = route.getsockname()[0]
+            addresses.add(preferred)
+    except OSError:
+        pass
+    return sorted(addresses, key=lambda address: (address != preferred, address))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description='Host a local Crossline match.')
+    parser.add_argument('--port', type=int, default=os.environ.get('PORT', '8000'))
+    parser.add_argument('--bind', default='0.0.0.0')
+    args = parser.parse_args()
+    if HOSTED and len(ADMIN_PASSWORD) < 16:
+        parser.error('Set CROSSLINE_ADMIN_PASSWORD to at least 16 characters for hosted mode.')
+    server = ThreadingHTTPServer((args.bind, args.port), Handler)
+    print(f'Crossline is running at http://localhost:{server.server_port}', flush=True)
+    for address in ([] if HOSTED else lan_addresses()):
+        if args.bind in ('0.0.0.0', address):
+            print(f'LAN  http://{address}:{server.server_port}', flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        server.server_close()

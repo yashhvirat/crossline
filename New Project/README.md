@@ -1,0 +1,37 @@
+# Crossline
+
+Crossline is a free, browser-based team deathmatch prototype for up to 12 players per room. It runs on a LAN or on a hosted Python service. It includes three original 3D arenas, Blue and Orange teams, two character models, three outfits, and three weapon loadouts. The server tracks hits, health, ammunition, respawns, scores, and five-minute rounds.
+
+## Start a match
+
+1. On the host computer, run `python server.py` from this folder. Python 3.10 or newer is sufficient. Leave the server running during play.
+2. Open `http://localhost:8000` in a browser with WebGL enabled. Pick an arena, call sign, team, character, outfit, and weapon, then select **Create room & deploy**.
+3. Select **Invite** and share the room link. If the mouse is captured, press **Esc** first. When hosting from localhost, the invite panel uses the host's detected LAN address. Use the address on the same network as the other players if several are listed.
+4. Friends open the same link from devices on the same LAN, pick a team and gear, then select **Join room & deploy**. Everyone who picks the same team color plays together. Friendly fire is disabled.
+
+If a second device cannot connect, try opening the LAN URL printed by the server directly on that device. The host's firewall must allow incoming TCP connections to the server port on the local network, and the network must allow devices to reach each other. To use a different port, run `python server.py --port 8080`.
+
+## Deploy on Render
+
+1. Push this folder to a Git repository that Render can access. In Render, select **New > Blueprint**, then connect that repository. The included `render.yaml` defines a free Python web service.
+2. When prompted for `CROSSLINE_ADMIN_PASSWORD`, enter a unique password of at least 16 characters. Store it in Render's environment settings. The default username is `admin`; change it with `CROSSLINE_ADMIN_USERNAME` if desired.
+3. Open your service's HTTPS address. Sign in as admin, create a room, and share its invite. Guests can join from the room link without an account. They can bookmark the main site, and you can send a fresh invite whenever you create a room.
+
+The free service spins down after 15 minutes without traffic. The next visit can take about a minute to load. When the process restarts, active rooms and admin sessions are cleared. The admin credential stays in Render's environment settings.
+
+For a local admin-login test, set `CROSSLINE_ADMIN_PASSWORD` in the terminal before starting the server. Normal LAN hosting remains open when the password is unset. Hosted mode requires a configured password and uses an HTTPS-only admin cookie.
+
+## Controls
+
+| Action | Desktop | Touchscreen |
+| --- | --- | --- |
+| Move | WASD | Left joystick |
+| Aim | Mouse after selecting **Capture mouse** | Drag on the right side |
+| Fire | Left mouse button | Hold **Fire** |
+| Reload | R | **Reload** |
+| Sprint | Hold Shift | |
+| Release the mouse | Esc | |
+
+Depot is an industrial container yard, Quarry uses stone barriers and low crates, and Courtyard mixes brick walls with open lanes. The HUD shows team scores, the round clock, health, magazine ammunition, reserve ammunition, reload and respawn status, and recent eliminations.
+
+Geometry, materials, and audio are generated in code. The game has no external asset, package, or CDN dependencies. Character art is stylized 3D with tactical silhouettes and textured materials. Rooms live in server memory and reset when the server stops.

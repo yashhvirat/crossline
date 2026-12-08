@@ -1,0 +1,56 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Crossline | LAN Arena</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="game.js"></script>
+</head>
+<body>
+<canvas id="scene" aria-label="3D arena"></canvas>
+<div id="lobby">
+  <header class="mast"><div class="brand"><span class="mark"></span> CROSSLINE</div></header>
+  <main class="setup">
+    <div class="intro"><p class="eyebrow">TEAM DEATHMATCH</p><h1>Crossline</h1><p>Pick an arena, gear up, and share a room with friends.</p></div>
+    <form id="admin-login" hidden>
+      <label>Admin username<input id="admin-user" autocomplete="username" required maxlength="100"></label>
+      <label>Password<input id="admin-password" type="password" autocomplete="current-password" required maxlength="256"></label>
+      <button id="sign-in" class="primary" type="submit">Sign in to host</button>
+      <p id="admin-status" role="status"></p>
+    </form>
+    <div id="admin-bar" hidden><span>Signed in as admin</span><button id="sign-out" type="button">Sign out</button></div>
+    <form id="setup">
+      <label id="arena-field">Arena<select id="arena"><option>Depot</option><option>Quarry</option><option>Courtyard</option></select></label>
+      <label>Call sign<input id="name" maxlength="20" placeholder="Operator" autocomplete="nickname"></label>
+      <fieldset><legend>Team</legend><div class="teams">
+        <label><input type="radio" name="team" value="blue" checked><span class="blue">Blue</span></label>
+        <label><input type="radio" name="team" value="orange"><span class="orange">Orange</span></label>
+      </div></fieldset>
+      <div class="loadout">
+        <label>Character<select id="body"><option>Woman</option><option>Man</option></select></label>
+        <label>Outfit<select id="outfit"><option>Field</option><option>Urban</option><option>Sand</option></select></label>
+        <label>Weapon<select id="weapon"><option>Carbine</option><option>SMG</option><option>Scout</option></select></label>
+      </div>
+      <button id="enter" class="primary" type="submit" disabled>Create room &amp; deploy</button>
+      <button id="clear-invite" type="button" hidden>Start a new room</button>
+      <p id="lobby-status" role="status"></p>
+    </form>
+  </main>
+  <footer>UP TO 12 PLAYERS <span></span> 3 ARENAS</footer>
+</div>
+<main id="hud" hidden>
+  <div class="match"><span id="blue-score" class="blue">0</span><div><strong id="timer">5:00</strong><small id="map-name"></small></div><span id="orange-score" class="orange">0</span></div>
+  <div class="room-controls"><button id="invite">Invite</button><button id="leave">Leave</button></div>
+  <div id="feed"></div>
+  <div id="reticle" aria-hidden="true"><span></span></div>
+  <div id="damage"></div>
+  <div id="notice" role="status"></div>
+  <div class="vitals"><small id="your-team"></small><strong id="hp">100</strong><span> HP</span><progress id="health" max="100" value="100"></progress></div>
+  <div class="ammo"><small id="gun-name"></small><strong id="ammo">30</strong><span id="reserve"> / 90</span><small id="ammo-status"></small></div>
+  <div id="pause" class="overlay" hidden><div class="panel"><p class="eyebrow">MATCH IN PROGRESS</p><h2>Ready to deploy?</h2><p>WASD to move · Mouse to aim · Click to fire<br>R to reload · Shift to sprint · Esc to release mouse</p><button id="resume" class="primary">Capture mouse</button><p id="capture-status" role="status"></p></div></div>
+  <div id="share" class="overlay" hidden><div class="panel"><h2>Invite players</h2><p>Send this room link to friends so they can join your match.</p><input id="link" aria-label="Room link" readonly><label id="address-field" hidden>Host address<select id="address"></select></label><div class="share-buttons"><button id="copy" class="primary">Copy link</button><button id="close-share">Close</button></div><p id="copy-status" role="status"></p></div></div>
+  <div id="touch" hidden><div id="stick" aria-label="Move"><i></i></div><div id="look" aria-label="Drag to aim"></div><button id="touch-fire">Fire</button><button id="touch-reload">Reload</button></div>
+</main>
+</body>
+</html>
