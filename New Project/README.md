@@ -1,6 +1,6 @@
 # Crossline
 
-Crossline is a free, browser-based private team deathmatch game for up to 12 players per room. It runs on a LAN or on a hosted Python service. It includes three original 3D arenas, six color teams, two character models, three outfits, and three weapon loadouts. The host can set rounds to 2, 3, 5, 8, or 10 minutes.
+Crossline is a free, browser-based private third-person team deathmatch game for up to 12 players per room. It runs on a LAN or on a hosted Python service. It includes three original 3D arenas, six color teams, two animated character models, three outfits, and three weapon loadouts. The host can set rounds to 2, 3, 5, 8, or 10 minutes.
 
 ## Start a match
 
@@ -39,5 +39,7 @@ For a local admin-login test, set `CROSSLINE_ADMIN_PASSWORD` in the terminal bef
 Depot is an industrial container yard, Quarry uses stone barriers and low crates, and Courtyard mixes brick walls with open lanes. The HUD shows team scores, the round clock, health, magazine ammunition, reserve ammunition, reload and respawn status, and recent eliminations.
 
 Empty magazines automatically reload when reserve ammo remains. Muzzle flashes and tracers show shots, and the crosshair flashes when the server confirms a hit. Players respawn after two seconds at a random clear spot. To test combat, join with two players on opposing colors.
+
+The camera follows behind your character and moves in close near walls. Aim using the crosshair. Your shots still originate at the character, so cover can block them even when the camera gives you a view around a corner.
 
 Geometry, materials, and audio are generated in code. The game has no external asset, package, or CDN dependencies. Character art is stylized 3D with tactical silhouettes and textured materials. Rooms live in server memory and reset when the server stops.

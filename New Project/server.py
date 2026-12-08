@@ -24,16 +24,18 @@ TEAMS = json.loads((PUBLIC / 'teams.json').read_text())
 CHARACTERS = ('Woman', 'Man')
 OUTFITS = ('Field', 'Urban', 'Sand')
 SPAWNS = {
-    'blue': (1.15, 10.5, 0, 1, math.pi / 2),
-    'orange': (22.85, 10.5, 0, 1, -math.pi / 2),
-    'green': (6.0, 1.0, 1, 0, 0),
-    'purple': (18.0, 20.0, 1, 0, math.pi),
-    'red': (18.0, 1.0, 1, 0, 0),
-    'yellow': (6.0, 20.0, 1, 0, math.pi),
+    'blue': (1.65, 10.5, 0, 1, math.pi / 2),
+    'orange': (22.35, 10.5, 0, 1, -math.pi / 2),
+    'green': (6.0, 1.4, 1, 0, 0),
+    'purple': (18.0, 19.6, 1, 0, math.pi),
+    'red': (18.0, 1.4, 1, 0, 0),
+    'yellow': (6.0, 19.6, 1, 0, math.pi),
 }
 ROOM_CAPACITY = 12
 MATCH_SECONDS = 300
 ROUND_MINUTES = (2, 3, 5, 8, 10)
+BOUNDARY = [(-.23, -.24, 24.46, .24), (-.23, 21, 24.46, .24),
+            (-.23, 0, .23, 21), (24, 0, .23, 21)]
 ROOMS = {}
 LOCK = threading.Lock()
 ADMIN_USERNAME = os.environ.get('CROSSLINE_ADMIN_USERNAME', 'admin')
@@ -50,7 +52,7 @@ def reset_player(player, slot, now, location=None):
     offset = (slot - (ROOM_CAPACITY - 1) / 2) * .78
     player['x'], player['z'] = location or (x + dx*offset, z + dz*offset)
     player.update(yaw=yaw,
-                  y=0, vy=0, pitch=0, hp=100, reload_until=0, dead_until=0, last_shot=0,
+                  y=0, vy=0, pitch=-.08, hp=100, reload_until=0, dead_until=0, last_shot=0,
                   protected_until=now + 1, updated=now)
     player['history'] = deque([(now, player['x'], 0, player['z'])], maxlen=40)
     gun = WEAPONS[player['weapon']]
@@ -95,6 +97,32 @@ def ray_box(origin, direction, lower, upper):
     return entry
 
 
+def world_ray(arena, origin, direction, limit, padding=0):
+    for boxes, height in ((arena['walls'], 3.35), (arena['cover'], 1.24), (BOUNDARY, 2.45)):
+        for x, z, w, d in boxes:
+            limit = min(limit, ray_box(origin, direction, (x-padding, -padding, z-padding),
+                                       (x+w+padding, height+padding, z+d+padding)))
+    if direction[1] < 0:
+        limit = min(limit, (padding-origin[1]) / direction[1])
+    return limit
+
+
+def shoulder_camera(arena, anchor, yaw, pitch):
+    # Keep this geometry in sync with thirdPersonView in game.js.
+    s, c = math.sin(yaw), math.cos(yaw)
+    sp, cp = math.sin(pitch), math.cos(pitch)
+    forward = (s*cp, sp, c*cp)
+    offset = (.68*c - 3.2*forward[0] - .48*s*sp, .48*cp - 3.2*sp,
+              -.68*s - 3.2*forward[2] - .48*c*sp)
+    limit = world_ray(arena, anchor, offset, 1, .12)
+    for axis, maximum in ((0, 24), (2, 21)):
+        if offset[axis]:
+            edge = maximum - .12 if offset[axis] > 0 else .12
+            limit = min(limit, (edge-anchor[axis])/offset[axis])
+    fraction = max(0, limit - .015)
+    return tuple(a + d*fraction for a, d in zip(anchor, offset)), forward
+
+
 def target_position(player, observed):
     latest = (player['x'], player['y'], player['z'])
     if observed is None:
@@ -110,32 +138,34 @@ def target_position(player, observed):
     return latest
 
 
+def nearest_target(opponents, origin, direction, distance):
+    target = None
+    for other, (x, y, z) in opponents:
+        hit = ray_box(origin, direction, (x-.34, y+.05, z-.34), (x+.34, y+1.82, z+.34))
+        if hit < distance:
+            target, distance = other, hit
+    return target, distance
+
+
 def shoot(room, player, now, observed):
     gun = WEAPONS[player['weapon']]
     if not player['ammo'] or player['reload_until'] or now - player['last_shot'] < gun['delay']:
         return
     player['last_shot'] = now
     player['ammo'] -= 1
-    origin = (player['x'], 1.58 + player['y'], player['z'])
-    yaw, pitch = player['yaw'], player['pitch']
-    direction = (math.sin(yaw) * math.cos(pitch), math.sin(pitch), math.cos(yaw) * math.cos(pitch))
-    distance = gun['range']
     arena = MAPS[room['arena']]
-    bounds = [(-.23, -.24, 24.46, .24), (-.23, 21, 24.46, .24),
-              (-.23, 0, .23, 21), (24, 0, .23, 21)]
-    for boxes, height in ((arena['walls'], 3.35), (arena['cover'], 1.24), (bounds, 2.45)):
-        for x, z, w, d in boxes:
-            distance = min(distance, ray_box(origin, direction, (x, 0, z), (x+w, height, z+d)))
-    if direction[1] < 0:
-        distance = min(distance, -origin[1] / direction[1])
-    target = None
-    for other in room['players'].values():
-        if not other['hp'] or other['team'] == player['team'] or other['protected_until'] > now:
-            continue
-        x, y, z = target_position(other, observed)
-        hit = ray_box(origin, direction, (x-.34, y+.05, z-.34), (x+.34, y+1.82, z+.34))
-        if hit < distance:
-            target, distance = other, hit
+    x, y, z = player['x'], player['y'], player['z']
+    origin = (x, 1.49 + y, z)
+    eye, direction = shoulder_camera(arena, (x, 1.58 + y, z), player['yaw'], player['pitch'])
+    opponents = [(other, target_position(other, observed)) for other in room['players'].values()
+                 if other['hp'] and other['team'] != player['team'] and other['protected_until'] <= now]
+    _, aim_distance = nearest_target(opponents, eye, direction, world_ray(arena, eye, direction, gun['range']+4))
+    # The camera chooses a crosshair point; the shot still starts at the character.
+    aim = [a + d*aim_distance - o for a, d, o in zip(eye, direction, origin)]
+    length = math.hypot(*aim)
+    if length > .01 and sum(a*d for a, d in zip(aim, direction)) > .05:
+        direction = tuple(a / length for a in aim)
+    target, distance = nearest_target(opponents, origin, direction, world_ray(arena, origin, direction, gun['range']))
     if target:
         target['hp'] = max(0, target['hp'] - gun['damage'])
         target['hurt'] += 1
@@ -210,7 +240,7 @@ def input_player(room, p, data, now):
         shoot(room, p, now, observed)
 
 
-PUBLIC_FIELDS = ('id', 'name', 'team', 'body', 'outfit', 'weapon', 'host', 'x', 'y', 'z', 'yaw', 'hp', 'kills', 'deaths')
+PUBLIC_FIELDS = ('id', 'name', 'team', 'body', 'outfit', 'weapon', 'host', 'x', 'y', 'z', 'yaw', 'pitch', 'hp', 'kills', 'deaths')
 
 
 def team_slot(room, team):

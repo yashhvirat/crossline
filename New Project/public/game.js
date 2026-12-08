@@ -1,9 +1,9 @@
-﻿import { makeRenderer } from './renderer.js?v=color-teams';
+﻿import { makeRenderer } from './renderer.js?v=third-person';
 
 const $ = id => document.getElementById(id);
 const keys = new Set();
 const touch = matchMedia('(pointer: coarse)').matches;
-const camera = { x: 0, y: 1.58, z: 0, yaw: 0, pitch: 0 };
+const camera = { yaw: 0, pitch: -.08 };
 const local = { x: 0, z: 0, y: 0, vy: 0 };
 const correction = { x: 0, z: 0 };
 const others = new Map();
@@ -130,10 +130,16 @@ function apply(next, sent) {
   if (!prior || (!prior.hp && me.hp) || previous.round !== next.round) {
     Object.assign(local, { x: me.x, y: me.y, z: me.z, vy: 0 });
     correction.x = correction.z = 0;
-    Object.assign(camera, { x: me.x, z: me.z, yaw: me.yaw, pitch: next.self.pitch });
+    Object.assign(camera, { yaw: me.yaw, pitch: next.self.pitch });
   } else if (sent && me.hp) {
-    correction.x = me.x - sent.x;
-    correction.z = me.z - sent.z;
+    const { forward, side } = motion();
+    if (forward || side) {
+      correction.x = Math.max(-.35, Math.min(.35, me.x - sent.x));
+      correction.z = Math.max(-.35, Math.min(.35, me.z - sent.z));
+    } else {
+      correction.x = correction.z = 0;
+      if (!sent.moving) Object.assign(local, { x: me.x, z: me.z });
+    }
     if (!me.y && local.y && performance.now() - lastJump > 950) {
       local.y = local.vy = 0;
     }
@@ -250,9 +256,10 @@ function controlActive() {
 
 function motion() {
   if (!controlActive()) return { forward: 0, side: 0, sprint: false };
+  const joystick = Math.hypot(movement.forward, movement.side) > .06 ? movement : { forward: 0, side: 0 };
   return {
-    forward: Number(keys.has('KeyW')) - Number(keys.has('KeyS')) + movement.forward,
-    side: Number(keys.has('KeyD')) - Number(keys.has('KeyA')) + movement.side,
+    forward: Math.max(-1, Math.min(1, Number(keys.has('KeyW')) - Number(keys.has('KeyS')) + joystick.forward)),
+    side: Math.max(-1, Math.min(1, Number(keys.has('KeyD')) - Number(keys.has('KeyA')) + joystick.side)),
     sprint: keys.has('ShiftLeft') || keys.has('ShiftRight')
   };
 }
@@ -278,12 +285,58 @@ function overlaps([x, z, width, depth], a, b) {
   return x-.24 < a && a < x+width+.24 && z-.24 < b && b < z+depth+.24;
 }
 
+const cameraBoundary = [[-.23,-.24,24.46,.24], [-.23,21,24.46,.24],
+  [-.23,0,.23,21], [24,0,.23,21]];
+
+function cameraEntry(origin, offset, low, high) {
+  let enter = 0, exit = 1;
+  for (let axis = 0; axis < 3; axis++) {
+    const o = origin[axis], d = offset[axis];
+    if (Math.abs(d) < 1e-8) {
+      if (o < low[axis] || o > high[axis]) return 1;
+      continue;
+    }
+    const a = (low[axis]-o)/d, b = (high[axis]-o)/d;
+    enter = Math.max(enter, Math.min(a, b));
+    exit = Math.min(exit, Math.max(a, b));
+    if (enter > exit) return 1;
+  }
+  return enter;
+}
+
+function thirdPersonView(arena) {
+  // The server uses the same shoulder offset and collision padding for shots.
+  const { yaw, pitch } = camera;
+  const s = Math.sin(yaw), c = Math.cos(yaw), sp = Math.sin(pitch), cp = Math.cos(pitch);
+  const anchor = [local.x, local.y + 1.58, local.z];
+  const offset = [.68*c - 3.2*s*cp - .48*s*sp, .48*cp - 3.2*sp,
+    -.68*s - 3.2*c*cp - .48*c*sp];
+  const pad = .12;
+  let limit = offset[1] < 0 ? Math.min(1, (pad-anchor[1])/offset[1]) : 1;
+  for (const [boxes, height] of [[arena.walls, 3.35], [arena.cover, 1.24], [cameraBoundary, 2.45]]) {
+    for (const [x, z, w, d] of boxes) {
+      limit = Math.min(limit, cameraEntry(anchor, offset,
+        [x-pad, -pad, z-pad], [x+w+pad, height+pad, z+d+pad]));
+    }
+  }
+  for (const [axis, maximum] of [[0, 24], [2, 21]]) {
+    if (offset[axis]) {
+      const edge = offset[axis] > 0 ? maximum-pad : pad;
+      limit = Math.min(limit, (edge-anchor[axis])/offset[axis]);
+    }
+  }
+  limit = Math.max(0, limit-.015);
+  return { x: anchor[0] + offset[0]*limit, y: anchor[1] + offset[1]*limit,
+    z: anchor[2] + offset[2]*limit, yaw, pitch, showPlayer: limit > .27 };
+}
+
 async function sync(generation) {
   if (!joined || generation !== session) return;
   const start = performance.now();
-  const sent = { x: local.x, z: local.z };
+  const command = state.phase === 'playing' ? input() : {};
+  const sent = { x: local.x, z: local.z, moving: !!(command.forward || command.side) };
   try {
-    const next = await api('play', state.phase === 'playing' ? { ...joined, ...input() } : joined);
+    const next = await api('play', { ...joined, ...command });
     if (generation !== session) return;
     apply(next, sent);
   } catch (error) {
@@ -304,34 +357,44 @@ function render(now) {
   if (joined && me && state.phase === 'playing') {
     const blend = 1 - Math.exp(-dt * 25);
     const { forward, side, sprint } = motion();
+    const moving = !!(side || forward);
     if (me.hp) {
-      const speed = (sprint ? 5.4 : 3.65) * dt / Math.max(1, Math.hypot(forward, side));
-      const s = Math.sin(camera.yaw), c = Math.cos(camera.yaw);
-      moveLocal(local.x + (s*forward + c*side)*speed, local.z + (c*forward - s*side)*speed);
-      const smooth = 1 - Math.exp(-dt * 9);
-      moveLocal(local.x + correction.x*smooth, local.z + correction.z*smooth);
-      correction.x *= 1-smooth;
-      correction.z *= 1-smooth;
+      if (moving) {
+        const speed = (sprint ? 5.4 : 3.65) * dt / Math.max(1, Math.hypot(forward, side));
+        const s = Math.sin(camera.yaw), c = Math.cos(camera.yaw);
+        moveLocal(local.x + (s*forward + c*side)*speed, local.z + (c*forward - s*side)*speed);
+        const smooth = 1 - Math.exp(-dt * 9);
+        moveLocal(local.x + correction.x*smooth, local.z + correction.z*smooth);
+        correction.x *= 1-smooth;
+        correction.z *= 1-smooth;
+      } else {
+        correction.x = correction.z = 0;
+      }
       local.y = Math.max(0, local.y + local.vy*dt - 6*dt*dt);
       local.vy = local.y ? local.vy - 12*dt : 0;
     }
-    Object.assign(camera, { x: local.x, y: 1.58 + local.y, z: local.z });
     for (const avatar of others.values()) {
       avatar.x += (avatar.target.x - avatar.x) * blend;
       avatar.z += (avatar.target.z - avatar.z) * blend;
       avatar.y += (avatar.target.y - avatar.y) * blend;
       avatar.yaw += wrap(avatar.target.yaw - avatar.yaw) * blend;
+      avatar.pitch += (avatar.target.pitch - avatar.pitch) * blend;
+      avatar.recoil = Math.max(0, ((tracers.get(avatar.id)?.until || 0)-now)/115);
     }
     $('reticle').classList.toggle('hit', now < hitUntil);
     $('damage').classList.toggle('hit', now < hurtUntil);
-    const moving = Math.hypot(side, forward) > .1;
-    const gun = me.hp ? { name: me.weapon, recoil: Math.max(0, (recoilUntil-now)/105),
-      reload: Math.min(1, state.self.reload * 4), moving } : null;
+    const view = thirdPersonView(maps[shownArena]);
+    const players = [...others.values()];
+    if (me.hp && view.showPlayer) {
+      players.push({ ...me, ...local, yaw: camera.yaw, pitch: camera.pitch,
+        color: teams[me.team].color, moving, sprint, recoil: Math.max(0, (recoilUntil-now)/105),
+        reload: Math.min(1, state.self.reload * 4) });
+    }
     const visibleShots = [...tracers.values()].filter(shot => shot.until > now);
-    renderer.render(camera, others.values(), time, gun, visibleShots, me.id);
+    renderer.render(view, players, time, visibleShots);
   } else {
     renderer.render({ x: 12.2 + Math.sin(time*.21)*3, y: 6.3, z: 3.0,
-      yaw: -.10 + Math.sin(time*.21)*.18, pitch: -.34 }, [], time, null);
+      yaw: -.10 + Math.sin(time*.21)*.18, pitch: -.34 }, [], time);
   }
   requestAnimationFrame(render);
 }
@@ -405,6 +468,10 @@ document.addEventListener('keydown', event => {
 });
 document.addEventListener('keyup', event => keys.delete(event.code));
 window.addEventListener('blur', clearInput);
+window.addEventListener('pagehide', clearInput);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearInput();
+});
 
 function drag(element, onMove, onRelease) {
   let pointer = null, lastX, lastY;
@@ -422,10 +489,14 @@ function drag(element, onMove, onRelease) {
     lastX = event.clientX;
     lastY = event.clientY;
   });
-  element.addEventListener('lostpointercapture', () => {
+  const release = event => {
+    if (event.pointerId !== pointer) return;
     pointer = null;
     onRelease();
-  });
+  };
+  element.addEventListener('pointerup', release);
+  element.addEventListener('pointercancel', release);
+  element.addEventListener('lostpointercapture', release);
 }
 drag($('stick'), (x, y) => {
   const bounds = $('stick').getBoundingClientRect();
@@ -445,7 +516,9 @@ $('touch-fire').addEventListener('pointerdown', event => {
   $('touch-fire').setPointerCapture(event.pointerId);
   startFire();
 });
-$('touch-fire').addEventListener('lostpointercapture', () => { firing = false; });
+for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  $('touch-fire').addEventListener(event, () => { firing = false; });
+}
 $('touch-reload').addEventListener('click', () => { reload = true; });
 $('touch-jump').addEventListener('pointerdown', startJump);
 
