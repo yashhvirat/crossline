@@ -1,0 +1,8 @@
+{
+  "blue": {"name": "Blue", "color": "#62c1ff"},
+  "orange": {"name": "Orange", "color": "#ffac6c"},
+  "green": {"name": "Green", "color": "#8dec86"},
+  "purple": {"name": "Purple", "color": "#c6a3ff"},
+  "red": {"name": "Red", "color": "#ff8295"},
+  "yellow": {"name": "Yellow", "color": "#f6dd6c"}
+}

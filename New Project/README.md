@@ -1,13 +1,14 @@
 # Crossline
 
-Crossline is a free, browser-based team deathmatch prototype for up to 12 players per room. It runs on a LAN or on a hosted Python service. It includes three original 3D arenas, Blue and Orange teams, two character models, three outfits, and three weapon loadouts. The host can set rounds to 2, 3, 5, 8, or 10 minutes.
+Crossline is a free, browser-based private team deathmatch game for up to 12 players per room. It runs on a LAN or on a hosted Python service. It includes three original 3D arenas, six color teams, two character models, three outfits, and three weapon loadouts. The host can set rounds to 2, 3, 5, 8, or 10 minutes.
 
 ## Start a match
 
 1. On the host computer, run `python server.py` from this folder. Python 3.10 or newer is sufficient. Leave the server running during play.
-2. Open `http://localhost:8000` in a browser with WebGL enabled. Pick an arena, call sign, team, character, outfit, and weapon, then select **Create room & deploy**.
-3. Select **Invite** and share the room link. If the mouse is captured, press **Esc** first. When hosting from localhost, the invite panel uses the host's detected LAN address. Use the address on the same network as the other players if several are listed.
-4. Friends open the same link from devices on the same LAN, pick a team and gear, then select **Join room & deploy**. Everyone who picks the same team color plays together. Friendly fire is disabled.
+2. Open `http://localhost:8000` in a browser with WebGL enabled. Pick an arena, round length, call sign, team, character, outfit, and weapon, then select **Create private room**.
+3. In the waiting lobby, select **Invite** and share the room link. When hosting from localhost, choose the address on the same network as the other players if several are listed.
+4. Friends open the invite on the same LAN, pick a team and gear, and select **Join waiting lobby**. The lobby shows each player's call sign. Players can switch teams with the color dropdown before the host starts.
+5. Once at least two teams have players, the host selects **Start match**. Everyone on the same color plays together and friendly fire is disabled. The lobby opens again when the round ends, displays the result, and uses the same invite for the next match. Guests arriving during a match can join after the round.
 
 If a second device cannot connect, try opening the LAN URL printed by the server directly on that device. The host's firewall must allow incoming TCP connections to the server port on the local network, and the network must allow devices to reach each other. To use a different port, run `python server.py --port 8080`.
 
@@ -15,7 +16,7 @@ If a second device cannot connect, try opening the LAN URL printed by the server
 
 1. Push this folder to a Git repository that Render can access. In Render, select **New > Blueprint**, then connect that repository. The included `render.yaml` defines a free Python web service.
 2. When prompted for `CROSSLINE_ADMIN_PASSWORD`, enter a unique password of at least 16 characters. Store it in Render's environment settings. The default username is `admin`; change it with `CROSSLINE_ADMIN_USERNAME` if desired.
-3. Open your service's HTTPS address. Sign in as admin, choose the round duration, create a room, and share its invite. Guests on any network can join from the room link without an account. They can bookmark the main site, and you can send a fresh invite whenever you create a room.
+3. Open your service's HTTPS address. Sign in as admin, choose the round duration, create a private room, and share its invite. Guests on any network can join from the room link without an account. Only the room creator can start its matches. Anyone who receives a forwarded invite link can join that waiting lobby.
 
 The free service spins down after 15 minutes without traffic. The next visit can take about a minute to load. When the process restarts, active rooms and admin sessions are cleared. The admin credential stays in Render's environment settings.
 

@@ -10,11 +10,13 @@ const others = new Map();
 const tracers = new Map();
 const movement = { forward: 0, side: 0 };
 let code = new URLSearchParams(location.search).get('room') || '';
-let joined = null, maps, renderer, state, me, shownArena;
+let joined = null, maps, teams, renderer, state, me, shownArena;
 let firing = false, tapShot = false, reload = false, lastFrame = 0;
 let jump = false, lastJump = -Infinity;
 let hitUntil = 0, hurtUntil = 0, recoilUntil = 0, audioContext;
 let lastFeed = '';
+let lastRoster = '', lastScore = '';
+let teamPending = '', starting = false;
 let session = 0;
 let admin = { required: false, authenticated: false };
 
@@ -41,12 +43,90 @@ function shortTime(seconds) {
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 }
 
+function colorize(element, team) {
+  element.style.setProperty('--team-color', teams[team].color);
+  element.classList.add('team-color');
+  return element;
+}
+
+function roomRoster(next) {
+  const occupied = new Map(Object.keys(teams).map(team => [team, []]));
+  for (const player of next.players) occupied.get(player.team).push(player);
+  const key = JSON.stringify(next.players.map(({ id, name, team, host }) => [id, name, team, host]));
+  if (key !== lastRoster) {
+    $('roster').replaceChildren(...Array.from(occupied, ([team, players]) => {
+      const card = colorize(document.createElement('section'), team);
+      const heading = document.createElement('h3');
+      heading.textContent = teams[team].name;
+      const count = document.createElement('span');
+      count.textContent = players.length;
+      heading.append(count);
+      card.append(heading);
+      if (players.length) {
+        const list = document.createElement('ul');
+        for (const player of players) {
+          const entry = document.createElement('li');
+          entry.textContent = player.name + (player.id === me.id ? ' (you)' : '');
+          if (player.host) {
+            const label = document.createElement('small');
+            label.textContent = 'Host';
+            entry.append(label);
+          }
+          list.append(entry);
+        }
+        card.append(list);
+      }
+      return card;
+    }));
+    lastRoster = key;
+  }
+  $('waiting-details').textContent = next.arena + ' · ' + next.duration / 60 + ' min · ' +
+    next.players.length + '/12 players';
+  if (teamPending === me.team) teamPending = '';
+  const ready = [...occupied.values()].filter(players => players.length).length >= 2;
+  $('start-match').hidden = !me.host;
+  $('start-match').disabled = !ready || starting || !!teamPending;
+  $('waiting-status').textContent = !ready ? 'At least two teams need a player.' :
+    me.host ? 'Start when everyone has joined.' :
+    next.players.some(player => player.host) ? 'Waiting for the host to start.' : 'Waiting for the host to rejoin.';
+  if (!teamPending) $('waiting-team').value = me.team;
+  colorize($('waiting-team'), teamPending || me.team);
+  $('waiting-team').disabled = !!teamPending || starting;
+  $('round-result').hidden = !next.round;
+  if (next.round) {
+    const ranking = [...next.roundTeams].sort((a, b) => next.score[b] - next.score[a]);
+    const [first, second] = ranking;
+    const result = next.score[first] === next.score[second] ? 'Draw' : teams[first].name + ' wins';
+    $('round-result').textContent = 'Round ' + next.round + ' · ' + result + ' · ' +
+      ranking.map(team => teams[team].name + ' ' + next.score[team]).join(' · ');
+  }
+}
+
 function apply(next, sent) {
   const prior = me;
   const previous = state;
   state = next;
   me = next.players.find(p => p.id === next.self.id);
-  if (!prior || (!prior.hp && me.hp) || (previous.intermission && !next.intermission)) {
+  const playing = next.phase === 'playing';
+  const phaseChanged = previous?.phase !== next.phase;
+  $('waiting').hidden = playing;
+  $('combat').hidden = !playing;
+  $('touch').hidden = !touch || !playing;
+  showArena(next.arena);
+  if (phaseChanged) {
+    clearInput();
+    others.clear();
+    tracers.clear();
+    if (!playing && document.pointerLockElement) document.exitPointerLock();
+    $('waiting-error').textContent = '';
+    teamPending = '';
+    updatePause();
+  }
+  if (!playing) {
+    roomRoster(next);
+    return;
+  }
+  if (!prior || (!prior.hp && me.hp) || previous.round !== next.round) {
     Object.assign(local, { x: me.x, y: me.y, z: me.z, vy: 0 });
     correction.x = correction.z = 0;
     Object.assign(camera, { x: me.x, z: me.z, yaw: me.yaw, pitch: next.self.pitch });
@@ -57,30 +137,33 @@ function apply(next, sent) {
       local.y = local.vy = 0;
     }
   }
-  showArena(next.arena);
   $('hp').textContent = me.hp;
   $('health').value = me.hp;
   $('ammo').textContent = next.self.ammo;
   $('reserve').textContent = ' / ' + next.self.reserve;
   $('gun-name').textContent = me.weapon;
-  $('your-team').textContent = me.team + ' team';
-  $('your-team').className = me.team;
-  $('blue-score').textContent = next.score.blue;
-  $('orange-score').textContent = next.score.orange;
+  $('your-team').textContent = teams[me.team].name + ' team';
+  colorize($('your-team'), me.team);
+  const scoreKey = JSON.stringify(next.roundTeams.map(team => [team, next.score[team]]));
+  if (scoreKey !== lastScore) {
+    $('scores').replaceChildren(...next.roundTeams.map(team => {
+      const entry = colorize(document.createElement('span'), team);
+      entry.textContent = teams[team].name + ' ' + next.score[team];
+      return entry;
+    }));
+    lastScore = scoreKey;
+  }
   $('timer').textContent = shortTime(next.time);
   $('ammo-status').textContent = next.self.reload ? 'Reloading…' : next.self.ammo ? '' :
     next.self.reserve ? (touch ? 'Reload' : 'Press R to reload') : 'Out of ammo';
-  const winner = next.score.blue === next.score.orange ? 'Draw' :
-    next.score.blue > next.score.orange ? 'Blue wins' : 'Orange wins';
-  $('notice').textContent = next.intermission ? winner + ' · Next round in ' + next.intermission :
-    next.self.respawn ? 'Respawning in ' + Math.ceil(next.self.respawn) : '';
+  $('notice').textContent = next.self.respawn ? 'Respawning in ' + Math.ceil(next.self.respawn) : '';
   const feed = JSON.stringify(next.feed);
   if (feed !== lastFeed) {
     $('feed').replaceChildren(...next.feed.slice(-4).reverse().map(([winnerName, victim, team]) => {
       const line = document.createElement('div');
       const name = document.createElement('span');
       name.textContent = winnerName;
-      name.className = team;
+      colorize(name, team);
       line.append(name, ' eliminated ' + victim);
       return line;
     }));
@@ -116,7 +199,7 @@ function apply(next, sent) {
       current.moving = Math.hypot(player.x-current.target.x, player.z-current.target.z) > .013;
       current.target = player;
     } else {
-      others.set(player.id, { ...player, target: player, moving: false });
+      others.set(player.id, { ...player, color: teams[player.team].color, target: player, moving: false });
     }
   }
   for (const id of others.keys()) {
@@ -160,7 +243,8 @@ function sound(length, level, hit) {
 }
 
 function controlActive() {
-  return joined && $('share').hidden && (touch || document.pointerLockElement === $('scene'));
+  return joined && state?.phase === 'playing' && $('share').hidden &&
+    (touch || document.pointerLockElement === $('scene'));
 }
 
 function motion() {
@@ -198,7 +282,7 @@ async function sync(generation) {
   const start = performance.now();
   const sent = { x: local.x, z: local.z };
   try {
-    const next = await api('play', { ...joined, ...input() });
+    const next = await api('play', state.phase === 'playing' ? { ...joined, ...input() } : joined);
     if (generation !== session) return;
     apply(next, sent);
   } catch (error) {
@@ -206,19 +290,20 @@ async function sync(generation) {
     if (error.status === 401 || error.status === 404) {
       return leave(error.message);
     }
-    $('notice').textContent = 'Connection interrupted. Reconnecting…';
+    $(state.phase === 'playing' ? 'notice' : 'waiting-status').textContent = 'Connection interrupted. Reconnecting…';
   }
-  setTimeout(() => sync(generation), Math.max(0, 45 - (performance.now() - start)));
+  const interval = state.phase === 'playing' ? 45 : 350;
+  setTimeout(() => sync(generation), Math.max(0, interval - (performance.now() - start)));
 }
 
 function render(now) {
   const dt = Math.min(.065, (now - lastFrame) / 1000);
   lastFrame = now;
   const time = now / 1000;
-  if (joined && me) {
+  if (joined && me && state.phase === 'playing') {
     const blend = 1 - Math.exp(-dt * 25);
     const { forward, side, sprint } = motion();
-    if (me.hp && !state.intermission) {
+    if (me.hp) {
       const speed = (sprint ? 5.4 : 3.65) * dt / Math.max(1, Math.hypot(forward, side));
       const s = Math.sin(camera.yaw), c = Math.cos(camera.yaw);
       moveLocal(local.x + (s*forward + c*side)*speed, local.z + (c*forward - s*side)*speed);
@@ -267,7 +352,7 @@ function clearInput() {
 }
 
 function startJump() {
-  if (!controlActive() || !me?.hp || state.intermission || local.y || local.vy) return;
+  if (!controlActive() || !me?.hp || local.y || local.vy) return;
   local.vy = 4.8;
   lastJump = performance.now();
   jump = true;
@@ -275,13 +360,14 @@ function startJump() {
 
 function startFire() {
   firing = tapShot = true;
-  if (me?.hp && state.self.ammo && !state.self.reload && !state.intermission) {
+  if (me?.hp && state.self.ammo && !state.self.reload) {
     recoilUntil = performance.now() + 105;
   }
 }
 
 function updatePause() {
-  $('pause').hidden = !joined || touch || !$('share').hidden || document.pointerLockElement === $('scene');
+  $('pause').hidden = !joined || state?.phase !== 'playing' || touch ||
+    !$('share').hidden || document.pointerLockElement === $('scene');
 }
 
 $('resume').addEventListener('click', async () => {
@@ -370,8 +456,43 @@ function roomView() {
   $('arena').disabled = !!code;
   $('duration-field').hidden = !!code;
   $('clear-invite').hidden = !code;
-  $('enter').textContent = code ? 'Join room & deploy' : 'Create room & deploy';
+  $('enter').textContent = code ? 'Join waiting lobby' : 'Create private room';
 }
+
+$('waiting-team').addEventListener('change', async event => {
+  if (!joined || state.phase !== 'waiting' || teamPending || starting) return;
+  const generation = session;
+  teamPending = event.target.value;
+  $('waiting-error').textContent = '';
+  roomRoster(state);
+  try {
+    await api('team', { ...joined, team: teamPending });
+  } catch (error) {
+    if (generation !== session) return;
+    teamPending = '';
+    $('waiting-error').textContent = error.message;
+    if (state.phase === 'waiting') roomRoster(state);
+  }
+});
+
+$('start-match').addEventListener('click', async () => {
+  if (!joined || state.phase !== 'waiting' || starting) return;
+  const generation = session;
+  starting = true;
+  $('waiting-error').textContent = '';
+  roomRoster(state);
+  try {
+    await api('start', joined);
+  } catch (error) {
+    if (generation !== session) return;
+    $('waiting-error').textContent = error.message;
+  } finally {
+    if (generation === session) {
+      starting = false;
+      if (state.phase === 'waiting') roomRoster(state);
+    }
+  }
+});
 
 $('admin-login').addEventListener('submit', async event => {
   event.preventDefault();
@@ -421,20 +542,23 @@ $('setup').addEventListener('submit', async event => {
   const arena = $('arena').value;
   try {
     if (!code) {
-      ({ code } = await api('create', { arena, minutes: Number($('duration').value) }));
+      const created = await api('create', { arena, minutes: Number($('duration').value) });
+      code = created.code;
+      sessionStorage.setItem('crossline-host-' + code, created.hostKey);
       history.replaceState(null, '', '?room=' + encodeURIComponent(code));
       roomView();
     }
     const data = await api('join', {
-      code, name: $('name').value, team: new FormData($('setup')).get('team'),
+      code, name: $('name').value, team: $('team').value,
+      hostKey: sessionStorage.getItem('crossline-host-' + code),
       body: $('body').value, outfit: $('outfit').value, weapon: $('weapon').value
     });
     joined = { code, token: data.token };
     $('lobby').hidden = true;
     $('hud').hidden = false;
-    $('touch').hidden = !touch;
     $('share').hidden = true;
     hitUntil = hurtUntil = recoilUntil = 0;
+    lastRoster = '';
     apply(data.state);
     updatePause();
     sync(++session);
@@ -454,6 +578,8 @@ $('setup').addEventListener('submit', async event => {
 function leave(reason = '') {
   const previous = joined;
   joined = state = me = null;
+  teamPending = '';
+  starting = false;
   session += 1;
   if (previous) api('leave', previous).catch(() => {});
   if (document.pointerLockElement) document.exitPointerLock();
@@ -523,10 +649,14 @@ async function init() {
   roomView();
   try {
     renderer = makeRenderer($('scene'));
-    [maps, admin] = await Promise.all([
+    [maps, admin, teams] = await Promise.all([
       fetch('maps.json').then(response => response.json()),
-      api('admin')
+      api('admin'),
+      fetch('teams.json').then(response => response.json())
     ]);
+    for (const select of [$('team'), $('waiting-team')]) {
+      select.replaceChildren(...Object.entries(teams).map(([id, team]) => new Option(team.name, id)));
+    }
     roomView();
     showArena($('arena').value);
     requestAnimationFrame(render);
@@ -534,11 +664,11 @@ async function init() {
       const room = await api('room?code=' + encodeURIComponent(code));
       $('arena').value = room.arena;
       showArena(room.arena);
-      if (room.teams.blue > room.teams.orange) {
-        $('setup').querySelector('input[value="orange"]').checked = true;
-      }
-      $('lobby-status').textContent = room.duration / 60 + ' min · Blue ' +
-        room.teams.blue + ' · Orange ' + room.teams.orange + ' · Pick the other color to compete.';
+      $('team').value = Object.keys(teams).reduce((fewest, team) =>
+        room.teams[team] < room.teams[fewest] ? team : fewest);
+      $('lobby-status').textContent = room.phase === 'playing' ?
+        'A match is in progress. The lobby opens again after the round.' :
+        room.duration / 60 + ' min · ' + room.count + '/12 players in the lobby';
     }
     $('enter').disabled = false;
   } catch (error) {

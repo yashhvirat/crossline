@@ -73,12 +73,11 @@ const outfits = {
   Sand: ['#a49173', '#675944', '#4a4035']
 };
 function avatar(mesh, player, time) {
-  const { x, y, z, yaw, body, outfit, team } = player;
+  const { x, y, z, yaw, body, outfit, color: band } = player;
   const s = Math.sin(yaw), c = Math.cos(yaw);
   const transform = (a, b, d) => [x + a*c + d*s, y + b, z - a*s + d*c];
   const add = (...args) => box(mesh, ...args, 0, transform);
   const [shirt, pants, vest] = outfits[outfit];
-  const band = team === 'blue' ? '#48b8ff' : '#ff8f46';
   const skin = body === 'Woman' ? '#b98164' : '#a87459';
   const half = body === 'Woman' ? .19 : .225;
   const stride = Math.sin(time * 13) * (player.moving ? .11 : 0);

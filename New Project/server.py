@@ -20,9 +20,16 @@ WEAPONS = {
     'SMG': dict(mag=24, reserve=96, damage=19, delay=.085, reload=1.15, range=18),
     'Scout': dict(mag=8, reserve=32, damage=55, delay=.55, reload=1.8, range=35),
 }
-TEAMS = ('blue', 'orange')
-SPAWNS = {'blue': [(1.7, 5), (1.7, 10.5), (1.7, 16)],
-          'orange': [(22.3, 16), (22.3, 10.5), (22.3, 5)]}
+TEAMS = json.loads((PUBLIC / 'teams.json').read_text())
+SPAWNS = {
+    'blue': (1.15, 10.5, 0, 1, math.pi / 2),
+    'orange': (22.85, 10.5, 0, 1, -math.pi / 2),
+    'green': (6.0, 1.0, 1, 0, 0),
+    'purple': (18.0, 20.0, 1, 0, math.pi),
+    'red': (18.0, 1.0, 1, 0, 0),
+    'yellow': (6.0, 20.0, 1, 0, math.pi),
+}
+ROOM_CAPACITY = 12
 MATCH_SECONDS = 300
 ROUND_MINUTES = (2, 3, 5, 8, 10)
 ROOMS = {}
@@ -37,11 +44,10 @@ LOGIN_FAILURES = []
 
 
 def reset_player(player, slot, now, location=None):
-    player['x'], player['z'] = SPAWNS[player['team']][slot % 3]
-    player['z'] += (0, -.7, .7, 1.4)[slot // 3]
-    if location is not None:
-        player['x'], player['z'] = location
-    player.update(yaw=math.pi / 2 if player['team'] == 'blue' else -math.pi / 2,
+    x, z, dx, dz, yaw = SPAWNS[player['team']]
+    offset = (slot - (ROOM_CAPACITY - 1) / 2) * .78
+    player['x'], player['z'] = location or (x + dx*offset, z + dz*offset)
+    player.update(yaw=yaw,
                   y=0, vy=0, pitch=0, hp=100, reload_until=0, dead_until=0, last_shot=0,
                   protected_until=now + 1, updated=now)
     player['history'] = deque([(now, player['x'], 0, player['z'])], maxlen=40)
@@ -147,14 +153,12 @@ def shoot(room, player, now, observed):
 
 def advance(room, now):
     for token in list(room['players']):
-        if now - room['players'][token]['seen'] > 15:
+        if now - room['players'][token]['seen'] > 45:
             del room['players'][token]
-    if now >= room['end'] + 8:
-        room.update(end=now + room['duration'], score=dict.fromkeys(TEAMS, 0), feed=[])
-        for p in room['players'].values():
-            p.update(kills=0, deaths=0)
-            reset_player(p, p['slot'], now)
+    if room['end'] is None:
+        return
     if now >= room['end']:
+        room['end'] = None
         return
     for p in room['players'].values():
         if p['dead_until'] and now >= p['dead_until']:
@@ -174,7 +178,7 @@ def number(data, key, lo, hi):
 def input_player(room, p, data, now):
     dt = min(.35, now - p['updated'])
     p.update(updated=now, seen=now)
-    if not p['hp'] or now >= room['end']:
+    if not p['hp']:
         return
     p['yaw'] = number(data, 'yaw', -math.pi, math.pi)
     p['pitch'] = number(data, 'pitch', -1.25, 1.25)
@@ -204,12 +208,20 @@ def input_player(room, p, data, now):
         shoot(room, p, now, observed)
 
 
-PUBLIC_FIELDS = ('id', 'name', 'team', 'body', 'outfit', 'weapon', 'x', 'y', 'z', 'yaw', 'hp', 'kills', 'deaths')
+PUBLIC_FIELDS = ('id', 'name', 'team', 'body', 'outfit', 'weapon', 'host', 'x', 'y', 'z', 'yaw', 'hp', 'kills', 'deaths')
+
+
+def team_slot(room, team):
+    taken = {p['slot'] for p in room['players'].values() if p['team'] == team}
+    return next(slot for slot in range(ROOM_CAPACITY) if slot not in taken)
 
 
 def snapshot(room, p, now):
-    return dict(arena=room['arena'], score=room['score'], sampled=now, time=max(0, math.ceil(room['end']-now)),
-                intermission=max(0, math.ceil(room['end']+8-now)) if now >= room['end'] else 0,
+    playing = room['end'] is not None
+    return dict(arena=room['arena'], score=room['score'], sampled=now,
+                time=max(0, math.ceil(room['end']-now)) if playing else room['duration'],
+                phase='playing' if playing else 'waiting', round=room['round'],
+                roundTeams=room['round_teams'],
                 feed=room['feed'], duration=room['duration'], players=[{k: q[k] for k in PUBLIC_FIELDS}
                                            for q in room['players'].values()],
                 shots=[[q['id'], q['last_shot'], q['tracer']] for q in room['players'].values()
@@ -226,6 +238,12 @@ class Handler(SimpleHTTPRequestHandler):
         args[0].setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         args[0].settimeout(15)
         super().__init__(*args, directory=str(PUBLIC), **kwargs)
+
+    def handle(self):
+        try:
+            super().handle()
+        except ConnectionError:
+            pass
 
     def log_message(self, format, *args):
         if not self.path.startswith('/api/'):
@@ -299,6 +317,7 @@ class Handler(SimpleHTTPRequestHandler):
             if room:
                 advance(room, time.monotonic())
                 data = dict(arena=room['arena'], count=len(room['players']), duration=room['duration'],
+                            phase='playing' if room['end'] is not None else 'waiting',
                             teams={team: sum(p['team'] == team for p in room['players'].values())
                                    for team in TEAMS})
             else:
@@ -349,30 +368,41 @@ class Handler(SimpleHTTPRequestHandler):
                     del ROOMS[code]
             if len(ROOMS) >= 128:
                 return dict(error='The server has reached its room limit.'), 503
-            code = secrets.token_hex(4)
-            ROOMS[code] = dict(arena=arena, players={}, duration=minutes*60, end=now+minutes*60, active=now,
-                               score=dict.fromkeys(TEAMS, 0), feed=[])
-            return dict(code=code), 200
+            code = secrets.token_urlsafe(18)
+            host_key = secrets.token_urlsafe(32)
+            ROOMS[code] = dict(arena=arena, players={}, duration=minutes*60, end=None, active=now,
+                               round=0, round_teams=[], host_key=host_key, score=dict.fromkeys(TEAMS, 0), feed=[])
+            return dict(code=code, hostKey=host_key), 200
         code = data.get('code')
         room = ROOMS.get(code) if isinstance(code, str) else None
         if room is None:
             return dict(error='Room not found. Check the invitation link.'), 404
         advance(room, now)
         if path == '/api/join':
-            if len(room['players']) >= 12:
-                return dict(error='This room is full.'), 409
             team, body, outfit, weapon = (data.get(k) for k in ('team', 'body', 'outfit', 'weapon'))
-            if (team not in TEAMS or body not in ('Woman', 'Man') or outfit not in ('Field', 'Urban', 'Sand')
+            if (not isinstance(team, str) or team not in TEAMS or body not in ('Woman', 'Man') or outfit not in ('Field', 'Urban', 'Sand')
                     or not isinstance(weapon, str) or weapon not in WEAPONS):
                 return dict(error='Invalid loadout.'), 400
-            if not room['players']:
-                room.update(end=now+room['duration'], score=dict.fromkeys(TEAMS, 0), feed=[])
+            supplied_key = data.get('hostKey')
+            host = isinstance(supplied_key, str) and secrets.compare_digest(
+                supplied_key.encode('utf-8', errors='replace'), room['host_key'].encode())
+            old_host = next((key for key, p in room['players'].items() if p['host']), None) if host else None
+            token = secrets.token_urlsafe(24)
+            if room['end'] is not None:
+                if old_host is None:
+                    return dict(error='A match is in progress. Try again after the round ends.'), 409
+                p = room['players'].pop(old_host)
+                p['seen'] = now
+                room['players'][token] = p
+                return dict(token=token, state=snapshot(room, p, now)), 200
+            if old_host:
+                del room['players'][old_host]
+            if len(room['players']) >= ROOM_CAPACITY:
+                return dict(error='This room is full.'), 409
             name = data.get('name')
             name = name.strip()[:20] if isinstance(name, str) else ''
-            token = secrets.token_urlsafe(24)
-            used_slots = {p['slot'] for p in room['players'].values() if p['team'] == team}
-            slot = next(i for i in range(12) if i not in used_slots)
-            p = dict(id=secrets.token_hex(5), name=name or 'Operator', team=team, slot=slot,
+            slot = team_slot(room, team)
+            p = dict(id=secrets.token_hex(5), name=name or 'Operator', team=team, slot=slot, host=host,
                      body=body, outfit=outfit, weapon=weapon, hits=0, hurt=0, kills=0, deaths=0, seen=now)
             reset_player(p, slot, now)
             room['players'][token] = p
@@ -386,8 +416,35 @@ class Handler(SimpleHTTPRequestHandler):
         if path == '/api/leave':
             del room['players'][token]
             return {}, 200
+        if path == '/api/start':
+            if not p['host']:
+                return dict(error='Only the room host can start a match.'), 403
+            if room['end'] is not None:
+                return dict(error='A match is already in progress.'), 409
+            occupied = {player['team'] for player in room['players'].values()}
+            if len(occupied) < 2:
+                return dict(error='At least two teams need a player before starting.'), 409
+            room.update(end=now + room['duration'], round=room['round'] + 1,
+                        round_teams=[team for team in TEAMS if team in occupied],
+                        score=dict.fromkeys(TEAMS, 0), feed=[])
+            for player in room['players'].values():
+                player.update(kills=0, deaths=0)
+                reset_player(player, player['slot'], now)
+            return {}, 200
+        if path == '/api/team':
+            team = data.get('team')
+            if not isinstance(team, str) or team not in TEAMS:
+                return dict(error='Choose a valid team.'), 400
+            if room['end'] is not None:
+                return dict(error='Teams are locked during the match.'), 409
+            if team != p['team']:
+                p.update(team=team, slot=team_slot(room, team))
+            return {}, 200
         if path == '/api/play':
-            input_player(room, p, data, now)
+            if room['end'] is None or 'yaw' not in data:
+                p['seen'] = now
+            else:
+                input_player(room, p, data, now)
             return snapshot(room, p, now), 200
         return dict(error='Unknown endpoint.'), 404
 
