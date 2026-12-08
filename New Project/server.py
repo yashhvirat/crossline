@@ -21,6 +21,8 @@ WEAPONS = {
     'Scout': dict(mag=8, reserve=32, damage=55, delay=.55, reload=1.8, range=35),
 }
 TEAMS = json.loads((PUBLIC / 'teams.json').read_text())
+CHARACTERS = ('Woman', 'Man')
+OUTFITS = ('Field', 'Urban', 'Sand')
 SPAWNS = {
     'blue': (1.15, 10.5, 0, 1, math.pi / 2),
     'orange': (22.85, 10.5, 0, 1, -math.pi / 2),
@@ -304,7 +306,9 @@ class Handler(SimpleHTTPRequestHandler):
         if url.path == '/api/admin':
             with LOCK:
                 authenticated = ADMIN_SESSIONS.get(self.admin_token(), 0) > time.monotonic()
-            self.reply(dict(required=bool(ADMIN_PASSWORD), authenticated=authenticated))
+            self.reply(dict(required=bool(ADMIN_PASSWORD), authenticated=authenticated,
+                            loadout=dict(teams=TEAMS, characters=CHARACTERS,
+                                         outfits=OUTFITS, weapons=list(WEAPONS))))
             return
         if url.path == '/api/host':
             self.reply(dict(addresses=[] if HOSTED else lan_addresses()))
@@ -380,9 +384,14 @@ class Handler(SimpleHTTPRequestHandler):
         advance(room, now)
         if path == '/api/join':
             team, body, outfit, weapon = (data.get(k) for k in ('team', 'body', 'outfit', 'weapon'))
-            if (not isinstance(team, str) or team not in TEAMS or body not in ('Woman', 'Man') or outfit not in ('Field', 'Urban', 'Sand')
-                    or not isinstance(weapon, str) or weapon not in WEAPONS):
-                return dict(error='Invalid loadout.'), 400
+            if not isinstance(team, str) or team not in TEAMS:
+                return dict(error='Choose a team color before joining.'), 400
+            if body not in CHARACTERS:
+                return dict(error='Choose a character before joining.'), 400
+            if outfit not in OUTFITS:
+                return dict(error='Choose an outfit before joining.'), 400
+            if not isinstance(weapon, str) or weapon not in WEAPONS:
+                return dict(error='Choose a weapon before joining.'), 400
             supplied_key = data.get('hostKey')
             host = isinstance(supplied_key, str) and secrets.compare_digest(
                 supplied_key.encode('utf-8', errors='replace'), room['host_key'].encode())

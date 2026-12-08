@@ -5,13 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <title>Crossline | Private Arena</title>
-<link rel="stylesheet" href="style.css">
-<script type="module" src="game.js"></script>
+<link rel="stylesheet" href="style.css?v=room-settings">
+<script type="module" src="game.js?v=room-settings"></script>
 </head>
 <body>
 <canvas id="scene" aria-label="3D arena"></canvas>
 <div id="lobby">
-  <header class="mast"><div class="brand"><span class="mark"></span> CROSSLINE</div></header>
+  <header class="mast"><div class="brand"><span class="mark"></span> CROSSLINE</div><button id="sign-out" type="button" hidden>Sign out</button></header>
   <main class="setup">
     <div class="intro"><p class="eyebrow">TEAM DEATHMATCH</p><h1>Crossline</h1><p>Pick an arena, gear up, and share a room with friends.</p></div>
     <form id="admin-login" hidden>
@@ -20,21 +20,22 @@
       <button id="sign-in" class="primary" type="submit">Sign in to host</button>
       <p id="admin-status" role="status"></p>
     </form>
-    <div id="admin-bar" hidden><span>Signed in as admin</span><button id="sign-out" type="button">Sign out</button></div>
-    <form id="setup">
+    <button id="create-room" class="primary" type="button" disabled>Create room</button>
+    <form id="setup" hidden aria-labelledby="setup-title">
+      <h2 id="setup-title">Room settings</h2>
       <label id="arena-field">Arena<select id="arena"><option>Depot</option><option>Quarry</option><option>Courtyard</option></select></label>
       <label>Call sign<input id="name" maxlength="20" placeholder="Operator" autocomplete="nickname"></label>
       <label id="duration-field">Round duration<select id="duration"><option value="2">2 minutes</option><option value="3">3 minutes</option><option value="5" selected>5 minutes</option><option value="8">8 minutes</option><option value="10">10 minutes</option></select></label>
-      <label>Team color<select id="team"></select></label>
+      <label>Team color<select id="team" required></select></label>
       <div class="loadout">
-        <label>Character<select id="body"><option>Woman</option><option>Man</option></select></label>
-        <label>Outfit<select id="outfit"><option>Field</option><option>Urban</option><option>Sand</option></select></label>
-        <label>Weapon<select id="weapon"><option>Carbine</option><option>SMG</option><option>Scout</option></select></label>
+        <label>Character<select id="body" required></select></label>
+        <label>Outfit<select id="outfit" required></select></label>
+        <label>Weapon<select id="weapon" required></select></label>
       </div>
-      <button id="enter" class="primary" type="submit" disabled>Create private room</button>
-      <button id="clear-invite" type="button" hidden>Start a new room</button>
-      <p id="lobby-status" role="status"></p>
+      <button id="enter" class="primary" type="submit" disabled>Open waiting lobby</button>
+      <button id="clear-invite" type="button">Back</button>
     </form>
+    <p id="lobby-status" role="status"></p>
   </main>
   <footer>UP TO 12 PLAYERS <span></span> 3 ARENAS</footer>
 </div>

@@ -18,8 +18,9 @@ p { line-height: 1.55; color: var(--muted); }
 .intro p:last-child { max-width: 36ch; margin: 16px 0 25px; }
 form { display: grid; grid-template-columns: 1fr 1fr; gap: 15px 12px; padding: 19px; border: 1px solid #78897767; background: #161e1ceb; }
 fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-fieldset,.loadout,form button,#duration-field,#lobby-status,#admin-status { grid-column: 1/-1; }
-#admin-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; color: var(--muted); font-size: 13px; }
+fieldset,.loadout,form button,#admin-status,#setup-title { grid-column: 1/-1; }
+#setup-title { font-size: 25px; }
+#create-room { width: 100%; max-width: 270px; }
 label,legend { color: #bfc7bd; }
 legend { padding: 0; margin-bottom: 6px; }
 input, select, button { color: var(--ink); font: inherit; letter-spacing: normal; text-transform: none; border: 1px solid #9cab9d52; border-radius: 3px; background: #222d29; padding: 10px 11px; min-width: 0; }
@@ -32,6 +33,7 @@ button:disabled { opacity: .55; cursor: wait; }
 .loadout { display: grid; gap: 10px; grid-template-columns: repeat(3,minmax(0,1fr)); }
 .team-color { color: var(--team-color); }
 #lobby-status,#admin-status,#copy-status,#capture-status { margin: 0; }
+#lobby-status { margin-top: 10px; }
 #lobby-status:empty,#admin-status:empty,#copy-status:empty,#capture-status:empty { display: none; }
 footer { justify-content: flex-start; gap: 13px; font-size: 10px; color: #bfc7bd; }
 footer span { width: 3px; height: 3px; background: var(--lime); }
@@ -44,8 +46,8 @@ footer span { width: 3px; height: 3px; background: var(--lime); }
 #waiting-details { margin: 0; font-size: 13px; }
 .lobby-actions { margin: 22px 0 16px; }
 .lobby-actions label { width: min(48%, 190px); }
-#waiting-team { color: var(--team-color, var(--ink)); }
-#waiting-team option { color: var(--ink); }
+#team,#waiting-team { color: var(--team-color, var(--ink)); }
+#team option,#waiting-team option { color: var(--ink); }
 #roster { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
 #roster section { background: #202c27; border: 1px solid #ffffff20; border-top: 2px solid var(--team-color); min-height: 88px; }
 #roster h3 { margin: 0; font-size: 14px; padding: 10px 12px; display: flex; justify-content: space-between; }

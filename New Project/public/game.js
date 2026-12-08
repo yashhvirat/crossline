@@ -1,4 +1,4 @@
-﻿import { makeRenderer } from './renderer.js';
+﻿import { makeRenderer } from './renderer.js?v=color-teams';
 
 const $ = id => document.getElementById(id);
 const keys = new Set();
@@ -19,6 +19,7 @@ let lastRoster = '', lastScore = '';
 let teamPending = '', starting = false;
 let session = 0;
 let admin = { required: false, authenticated: false };
+let configuring = false, setupReady = false, teamChosen = false;
 
 async function api(path, data) {
   const response = await fetch('/api/' + path, data ? {
@@ -450,14 +451,32 @@ $('touch-jump').addEventListener('pointerdown', startJump);
 
 function roomView() {
   const needsLogin = !code && admin.required && !admin.authenticated;
+  const showSettings = !!code || configuring;
   $('admin-login').hidden = !needsLogin;
-  $('admin-bar').hidden = !!code || !admin.authenticated;
-  $('setup').hidden = needsLogin;
+  $('sign-out').hidden = !!code || !admin.authenticated;
+  $('create-room').hidden = needsLogin || showSettings;
+  $('create-room').disabled = !setupReady;
+  $('setup').hidden = needsLogin || !showSettings;
+  $('setup-title').textContent = code ? 'Join private room' : 'Room settings';
+  $('arena-field').hidden = !!code;
   $('arena').disabled = !!code;
   $('duration-field').hidden = !!code;
-  $('clear-invite').hidden = !code;
-  $('enter').textContent = code ? 'Join waiting lobby' : 'Create private room';
+  $('clear-invite').textContent = code ? 'Back to home' : 'Back';
+  $('enter').textContent = code ? 'Join waiting lobby' : 'Open waiting lobby';
 }
+
+$('create-room').addEventListener('click', () => {
+  configuring = true;
+  $('enter').disabled = !setupReady;
+  $('lobby-status').textContent = '';
+  roomView();
+  $('arena').focus();
+});
+
+$('team').addEventListener('change', () => {
+  teamChosen = true;
+  colorize($('team'), $('team').value);
+});
 
 $('waiting-team').addEventListener('change', async event => {
   if (!joined || state.phase !== 'waiting' || teamPending || starting) return;
@@ -503,7 +522,7 @@ $('admin-login').addEventListener('submit', async event => {
     $('admin-password').value = '';
     admin.authenticated = true;
     roomView();
-    $('name').focus();
+    $(configuring ? 'arena' : 'create-room').focus();
   } catch (error) {
     $('admin-status').textContent = error.message;
   } finally {
@@ -516,6 +535,7 @@ $('sign-out').addEventListener('click', async () => {
   try {
     await api('admin/logout', {});
     admin.authenticated = false;
+    configuring = false;
     roomView();
   } catch (error) {
     $('lobby-status').textContent = error.message;
@@ -527,15 +547,16 @@ $('sign-out').addEventListener('click', async () => {
 $('arena').addEventListener('change', () => showArena($('arena').value));
 $('clear-invite').addEventListener('click', () => {
   code = '';
+  configuring = false;
   history.replaceState(null, '', location.pathname);
   roomView();
   $('lobby-status').textContent = '';
-  $('enter').disabled = false;
+  $('create-room').focus();
 });
 
 $('setup').addEventListener('submit', async event => {
   event.preventDefault();
-  if ($('enter').disabled || (!code && admin.required && !admin.authenticated)) return;
+  if (!setupReady || $('enter').disabled || (!code && (!configuring || (admin.required && !admin.authenticated)))) return;
   $('enter').disabled = true;
   $('lobby-status').textContent = '';
   enableSound();
@@ -544,6 +565,7 @@ $('setup').addEventListener('submit', async event => {
     if (!code) {
       const created = await api('create', { arena, minutes: Number($('duration').value) });
       code = created.code;
+      configuring = false;
       sessionStorage.setItem('crossline-host-' + code, created.hostKey);
       history.replaceState(null, '', '?room=' + encodeURIComponent(code));
       roomView();
@@ -649,26 +671,41 @@ async function init() {
   roomView();
   try {
     renderer = makeRenderer($('scene'));
-    [maps, admin, teams] = await Promise.all([
+    [maps, admin] = await Promise.all([
       fetch('maps.json').then(response => response.json()),
-      api('admin'),
-      fetch('teams.json').then(response => response.json())
+      api('admin')
     ]);
+    if (!admin.loadout?.teams || !Object.keys(admin.loadout.teams).length) {
+      throw new Error('The server has not loaded the current room settings. Reload after the deployment finishes.');
+    }
+    teams = admin.loadout.teams;
     for (const select of [$('team'), $('waiting-team')]) {
       select.replaceChildren(...Object.entries(teams).map(([id, team]) => new Option(team.name, id)));
     }
+    for (const [id, choices] of Object.entries({
+      body: admin.loadout.characters, outfit: admin.loadout.outfits, weapon: admin.loadout.weapons
+    })) {
+      $(id).replaceChildren(...choices.map(choice => new Option(choice, choice)));
+    }
+    colorize($('team'), $('team').value);
+    setupReady = true;
     roomView();
     showArena($('arena').value);
     requestAnimationFrame(render);
     if (code) {
-      const room = await api('room?code=' + encodeURIComponent(code));
+      const requestedCode = code;
+      const room = await api('room?code=' + encodeURIComponent(requestedCode));
+      if (code !== requestedCode) return;
       $('arena').value = room.arena;
       showArena(room.arena);
-      $('team').value = Object.keys(teams).reduce((fewest, team) =>
-        room.teams[team] < room.teams[fewest] ? team : fewest);
-      $('lobby-status').textContent = room.phase === 'playing' ?
+      if (!teamChosen) {
+        $('team').value = Object.keys(teams).reduce((fewest, team) =>
+          room.teams[team] < room.teams[fewest] ? team : fewest);
+      }
+      colorize($('team'), $('team').value);
+      $('lobby-status').textContent = room.arena + ' · ' + (room.phase === 'playing' ?
         'A match is in progress. The lobby opens again after the round.' :
-        room.duration / 60 + ' min · ' + room.count + '/12 players in the lobby';
+        room.duration / 60 + ' min · ' + room.count + '/12 players in the lobby');
     }
     $('enter').disabled = false;
   } catch (error) {

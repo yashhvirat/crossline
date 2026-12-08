@@ -5,7 +5,7 @@ Crossline is a free, browser-based private team deathmatch game for up to 12 pla
 ## Start a match
 
 1. On the host computer, run `python server.py` from this folder. Python 3.10 or newer is sufficient. Leave the server running during play.
-2. Open `http://localhost:8000` in a browser with WebGL enabled. Pick an arena, round length, call sign, team, character, outfit, and weapon, then select **Create private room**.
+2. Open `http://localhost:8000` in a browser with WebGL enabled and select **Create room**. In **Room settings**, pick an arena, round length, call sign, team color, character, outfit, and weapon, then select **Open waiting lobby**.
 3. In the waiting lobby, select **Invite** and share the room link. When hosting from localhost, choose the address on the same network as the other players if several are listed.
 4. Friends open the invite on the same LAN, pick a team and gear, and select **Join waiting lobby**. The lobby shows each player's call sign. Players can switch teams with the color dropdown before the host starts.
 5. Once at least two teams have players, the host selects **Start match**. Everyone on the same color plays together and friendly fire is disabled. The lobby opens again when the round ends, displays the result, and uses the same invite for the next match. Guests arriving during a match can join after the round.
