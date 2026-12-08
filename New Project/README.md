@@ -1,6 +1,6 @@
 # Crossline
 
-Crossline is a free, browser-based team deathmatch prototype for up to 12 players per room. It runs on a LAN or on a hosted Python service. It includes three original 3D arenas, Blue and Orange teams, two character models, three outfits, and three weapon loadouts. The server tracks hits, health, ammunition, respawns, scores, and five-minute rounds.
+Crossline is a free, browser-based team deathmatch prototype for up to 12 players per room. It runs on a LAN or on a hosted Python service. It includes three original 3D arenas, Blue and Orange teams, two character models, three outfits, and three weapon loadouts. The host can set rounds to 2, 3, 5, 8, or 10 minutes.
 
 ## Start a match
 
@@ -15,7 +15,7 @@ If a second device cannot connect, try opening the LAN URL printed by the server
 
 1. Push this folder to a Git repository that Render can access. In Render, select **New > Blueprint**, then connect that repository. The included `render.yaml` defines a free Python web service.
 2. When prompted for `CROSSLINE_ADMIN_PASSWORD`, enter a unique password of at least 16 characters. Store it in Render's environment settings. The default username is `admin`; change it with `CROSSLINE_ADMIN_USERNAME` if desired.
-3. Open your service's HTTPS address. Sign in as admin, create a room, and share its invite. Guests can join from the room link without an account. They can bookmark the main site, and you can send a fresh invite whenever you create a room.
+3. Open your service's HTTPS address. Sign in as admin, choose the round duration, create a room, and share its invite. Guests on any network can join from the room link without an account. They can bookmark the main site, and you can send a fresh invite whenever you create a room.
 
 The free service spins down after 15 minutes without traffic. The next visit can take about a minute to load. When the process restarts, active rooms and admin sessions are cleared. The admin credential stays in Render's environment settings.
 
@@ -31,9 +31,12 @@ For a local admin-login test, set `CROSSLINE_ADMIN_PASSWORD` in the terminal bef
 | Aim | Mouse after selecting **Capture mouse** | Drag on the right side |
 | Fire | Left mouse button | Hold **Fire** |
 | Reload | R | **Reload** |
+| Jump | Space | **Jump** |
 | Sprint | Hold Shift | |
 | Release the mouse | Esc | |
 
 Depot is an industrial container yard, Quarry uses stone barriers and low crates, and Courtyard mixes brick walls with open lanes. The HUD shows team scores, the round clock, health, magazine ammunition, reserve ammunition, reload and respawn status, and recent eliminations.
+
+Empty magazines automatically reload when reserve ammo remains. Muzzle flashes and tracers show shots, and the crosshair flashes when the server confirms a hit. Players respawn after two seconds at a random clear spot. To test combat, join with two players on opposing colors.
 
 Geometry, materials, and audio are generated in code. The game has no external asset, package, or CDN dependencies. Character art is stylized 3D with tactical silhouettes and textured materials. Rooms live in server memory and reset when the server stops.

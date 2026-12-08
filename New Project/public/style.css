@@ -18,7 +18,7 @@ p { line-height: 1.55; color: var(--muted); }
 .intro p:last-child { max-width: 36ch; margin: 16px 0 25px; }
 form { display: grid; grid-template-columns: 1fr 1fr; gap: 15px 12px; padding: 19px; border: 1px solid #78897767; background: #161e1ceb; }
 fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-fieldset,.loadout,form button,#lobby-status,#admin-status { grid-column: 1/-1; }
+fieldset,.loadout,form button,#duration-field,#lobby-status,#admin-status { grid-column: 1/-1; }
 #admin-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; color: var(--muted); font-size: 13px; }
 label,legend { color: #bfc7bd; }
 legend { padding: 0; margin-bottom: 6px; }
@@ -75,6 +75,7 @@ progress { display: block; width: 95px; height: 5px; border: 0; accent-color: va
 #look { position: absolute; right: 0; top: 65px; bottom: 75px; width: 58%; pointer-events: auto; }
 #stick { position: absolute; bottom: 100px; left: 22px; width: 105px; height: 105px; background: #0005; border: 2px solid #ffffff75; border-radius: 50%; pointer-events: auto; }
 #stick i { position: absolute; top: 33px; left: 33px; width: 35px; height: 35px; background: #ffffff65; border-radius: 50%; pointer-events: none; }
-#touch-fire,#touch-reload { position: absolute; right: 18px; bottom: 118px; user-select: none; }
+#touch-fire,#touch-reload,#touch-jump { position: absolute; right: 18px; bottom: 118px; user-select: none; }
 #touch-fire { bottom: 169px; padding: 15px 20px; }
+#touch-jump { right: 102px; }
 @media (max-width: 570px) { #lobby { background: #0d1614d5; } .mast,footer { padding: 16px 20px; } .room-controls { top: 13px; right: 8px; } .room-controls button { font-size: 12px; padding: 5px; } .match { top: 8px; left: 8px; transform: none; } .vitals,.ammo { bottom: 10px; } }

@@ -23,6 +23,7 @@
     <form id="setup">
       <label id="arena-field">Arena<select id="arena"><option>Depot</option><option>Quarry</option><option>Courtyard</option></select></label>
       <label>Call sign<input id="name" maxlength="20" placeholder="Operator" autocomplete="nickname"></label>
+      <label id="duration-field">Round duration<select id="duration"><option value="2">2 minutes</option><option value="3">3 minutes</option><option value="5" selected>5 minutes</option><option value="8">8 minutes</option><option value="10">10 minutes</option></select></label>
       <fieldset><legend>Team</legend><div class="teams">
         <label><input type="radio" name="team" value="blue" checked><span class="blue">Blue</span></label>
         <label><input type="radio" name="team" value="orange"><span class="orange">Orange</span></label>
@@ -48,9 +49,9 @@
   <div id="notice" role="status"></div>
   <div class="vitals"><small id="your-team"></small><strong id="hp">100</strong><span> HP</span><progress id="health" max="100" value="100"></progress></div>
   <div class="ammo"><small id="gun-name"></small><strong id="ammo">30</strong><span id="reserve"> / 90</span><small id="ammo-status"></small></div>
-  <div id="pause" class="overlay" hidden><div class="panel"><p class="eyebrow">MATCH IN PROGRESS</p><h2>Ready to deploy?</h2><p>WASD to move · Mouse to aim · Click to fire<br>R to reload · Shift to sprint · Esc to release mouse</p><button id="resume" class="primary">Capture mouse</button><p id="capture-status" role="status"></p></div></div>
+  <div id="pause" class="overlay" hidden><div class="panel"><p class="eyebrow">MATCH IN PROGRESS</p><h2>Ready to deploy?</h2><p>WASD to move · Mouse to aim · Click to fire<br>Space to jump · R to reload · Shift to sprint<br>Esc to release the mouse</p><button id="resume" class="primary">Capture mouse</button><p id="capture-status" role="status"></p></div></div>
   <div id="share" class="overlay" hidden><div class="panel"><h2>Invite players</h2><p>Send this room link to friends so they can join your match.</p><input id="link" aria-label="Room link" readonly><label id="address-field" hidden>Host address<select id="address"></select></label><div class="share-buttons"><button id="copy" class="primary">Copy link</button><button id="close-share">Close</button></div><p id="copy-status" role="status"></p></div></div>
-  <div id="touch" hidden><div id="stick" aria-label="Move"><i></i></div><div id="look" aria-label="Drag to aim"></div><button id="touch-fire">Fire</button><button id="touch-reload">Reload</button></div>
+  <div id="touch" hidden><div id="stick" aria-label="Move"><i></i></div><div id="look" aria-label="Drag to aim"></div><button id="touch-fire">Fire</button><button id="touch-jump">Jump</button><button id="touch-reload">Reload</button></div>
 </main>
 </body>
 </html>

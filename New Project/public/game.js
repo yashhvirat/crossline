@@ -4,11 +4,15 @@ const $ = id => document.getElementById(id);
 const keys = new Set();
 const touch = matchMedia('(pointer: coarse)').matches;
 const camera = { x: 0, y: 1.58, z: 0, yaw: 0, pitch: 0 };
+const local = { x: 0, z: 0, y: 0, vy: 0 };
+const correction = { x: 0, z: 0 };
 const others = new Map();
+const tracers = new Map();
 const movement = { forward: 0, side: 0 };
 let code = new URLSearchParams(location.search).get('room') || '';
 let joined = null, maps, renderer, state, me, shownArena;
 let firing = false, tapShot = false, reload = false, lastFrame = 0;
+let jump = false, lastJump = -Infinity;
 let hitUntil = 0, hurtUntil = 0, recoilUntil = 0, audioContext;
 let lastFeed = '';
 let session = 0;
@@ -37,13 +41,21 @@ function shortTime(seconds) {
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 }
 
-function apply(next) {
+function apply(next, sent) {
   const prior = me;
   const previous = state;
   state = next;
   me = next.players.find(p => p.id === next.self.id);
   if (!prior || (!prior.hp && me.hp) || (previous.intermission && !next.intermission)) {
+    Object.assign(local, { x: me.x, y: me.y, z: me.z, vy: 0 });
+    correction.x = correction.z = 0;
     Object.assign(camera, { x: me.x, z: me.z, yaw: me.yaw, pitch: next.self.pitch });
+  } else if (sent && me.hp) {
+    correction.x = me.x - sent.x;
+    correction.z = me.z - sent.z;
+    if (!me.y && local.y && performance.now() - lastJump > 950) {
+      local.y = local.vy = 0;
+    }
   }
   showArena(next.arena);
   $('hp').textContent = me.hp;
@@ -85,6 +97,15 @@ function apply(next) {
       sound(.075, .13, true);
     }
     if (next.self.hurt !== previous.self.hurt) hurtUntil = now + 230;
+  }
+  for (const [id, timestamp, points] of next.shots) {
+    if (tracers.get(id)?.timestamp === timestamp) continue;
+    tracers.set(id, { id, timestamp, points, until: now + 115 });
+    const remote = others.get(id);
+    if (remote) {
+      const distance = Math.hypot(me.x - remote.x, me.z - remote.z);
+      if (distance < 25) sound(.1, .10 * (1 - distance / 27), false);
+    }
   }
   const alive = new Set();
   for (const player of next.players) {
@@ -142,25 +163,44 @@ function controlActive() {
   return joined && $('share').hidden && (touch || document.pointerLockElement === $('scene'));
 }
 
-function input() {
-  if (!controlActive()) return { yaw: camera.yaw, pitch: camera.pitch };
-  const result = {
-    yaw: camera.yaw, pitch: camera.pitch,
+function motion() {
+  if (!controlActive()) return { forward: 0, side: 0, sprint: false };
+  return {
     forward: Number(keys.has('KeyW')) - Number(keys.has('KeyS')) + movement.forward,
     side: Number(keys.has('KeyD')) - Number(keys.has('KeyA')) + movement.side,
-    sprint: keys.has('ShiftLeft') || keys.has('ShiftRight'), fire: firing || tapShot, reload
+    sprint: keys.has('ShiftLeft') || keys.has('ShiftRight')
   };
-  tapShot = reload = false;
+}
+
+function input() {
+  const result = {
+    ...motion(), yaw: camera.yaw, pitch: camera.pitch,
+    fire: !!controlActive() && (firing || tapShot), reload, jump, observed: state.sampled - .035
+  };
+  tapShot = reload = jump = false;
   return result;
+}
+
+function moveLocal(x, z) {
+  const arena = maps[shownArena];
+  const blocked = (a, b) => a <= .24 || a >= 23.76 || b <= .24 || b >= 20.76 ||
+    arena.walls.some(box => overlaps(box, a, b)) || arena.cover.some(box => overlaps(box, a, b));
+  if (!blocked(x, local.z)) local.x = x;
+  if (!blocked(local.x, z)) local.z = z;
+}
+
+function overlaps([x, z, width, depth], a, b) {
+  return x-.24 < a && a < x+width+.24 && z-.24 < b && b < z+depth+.24;
 }
 
 async function sync(generation) {
   if (!joined || generation !== session) return;
   const start = performance.now();
+  const sent = { x: local.x, z: local.z };
   try {
     const next = await api('play', { ...joined, ...input() });
     if (generation !== session) return;
-    apply(next);
+    apply(next, sent);
   } catch (error) {
     if (generation !== session) return;
     if (error.status === 401 || error.status === 404) {
@@ -177,20 +217,32 @@ function render(now) {
   const time = now / 1000;
   if (joined && me) {
     const blend = 1 - Math.exp(-dt * 25);
-    camera.x += (me.x - camera.x) * blend;
-    camera.z += (me.z - camera.z) * blend;
+    const { forward, side, sprint } = motion();
+    if (me.hp && !state.intermission) {
+      const speed = (sprint ? 5.4 : 3.65) * dt / Math.max(1, Math.hypot(forward, side));
+      const s = Math.sin(camera.yaw), c = Math.cos(camera.yaw);
+      moveLocal(local.x + (s*forward + c*side)*speed, local.z + (c*forward - s*side)*speed);
+      const smooth = 1 - Math.exp(-dt * 9);
+      moveLocal(local.x + correction.x*smooth, local.z + correction.z*smooth);
+      correction.x *= 1-smooth;
+      correction.z *= 1-smooth;
+      local.y = Math.max(0, local.y + local.vy*dt - 6*dt*dt);
+      local.vy = local.y ? local.vy - 12*dt : 0;
+    }
+    Object.assign(camera, { x: local.x, y: 1.58 + local.y, z: local.z });
     for (const avatar of others.values()) {
       avatar.x += (avatar.target.x - avatar.x) * blend;
       avatar.z += (avatar.target.z - avatar.z) * blend;
+      avatar.y += (avatar.target.y - avatar.y) * blend;
       avatar.yaw += wrap(avatar.target.yaw - avatar.yaw) * blend;
     }
     $('reticle').classList.toggle('hit', now < hitUntil);
     $('damage').classList.toggle('hit', now < hurtUntil);
-    const moving = keys.has('KeyW') || keys.has('KeyA') || keys.has('KeyS') || keys.has('KeyD') ||
-      Math.hypot(movement.side, movement.forward) > .1;
+    const moving = Math.hypot(side, forward) > .1;
     const gun = me.hp ? { name: me.weapon, recoil: Math.max(0, (recoilUntil-now)/105),
       reload: Math.min(1, state.self.reload * 4), moving } : null;
-    renderer.render(camera, others.values(), time, gun);
+    const visibleShots = [...tracers.values()].filter(shot => shot.until > now);
+    renderer.render(camera, others.values(), time, gun, visibleShots, me.id);
   } else {
     renderer.render({ x: 12.2 + Math.sin(time*.21)*3, y: 6.3, z: 3.0,
       yaw: -.10 + Math.sin(time*.21)*.18, pitch: -.34 }, [], time, null);
@@ -209,9 +261,23 @@ function aim(dx, dy, sensitivity) {
 
 function clearInput() {
   keys.clear();
-  firing = tapShot = reload = false;
+  firing = tapShot = reload = jump = false;
   movement.forward = movement.side = 0;
   $('stick').firstElementChild.style.transform = '';
+}
+
+function startJump() {
+  if (!controlActive() || !me?.hp || state.intermission || local.y || local.vy) return;
+  local.vy = 4.8;
+  lastJump = performance.now();
+  jump = true;
+}
+
+function startFire() {
+  firing = tapShot = true;
+  if (me?.hp && state.self.ammo && !state.self.reload && !state.intermission) {
+    recoilUntil = performance.now() + 105;
+  }
 }
 
 function updatePause() {
@@ -238,12 +304,16 @@ document.addEventListener('mousemove', event => {
   if (!touch && controlActive()) aim(event.movementX, event.movementY, .00245);
 });
 document.addEventListener('mousedown', event => {
-  if (!touch && controlActive() && event.button === 0) firing = tapShot = true;
+  if (!touch && controlActive() && event.button === 0) startFire();
 });
 document.addEventListener('mouseup', () => { firing = false; });
 document.addEventListener('keydown', event => {
   if (!controlActive()) return;
   keys.add(event.code);
+  if (event.code === 'Space') {
+    event.preventDefault();
+    if (!event.repeat) startJump();
+  }
   if (event.code === 'KeyR' && !event.repeat) reload = true;
 });
 document.addEventListener('keyup', event => keys.delete(event.code));
@@ -286,10 +356,11 @@ drag($('look'), (_x, _y, dx, dy) => aim(dx, dy, .0047), () => {});
 $('touch-fire').addEventListener('pointerdown', event => {
   if (!controlActive()) return;
   $('touch-fire').setPointerCapture(event.pointerId);
-  firing = tapShot = true;
+  startFire();
 });
 $('touch-fire').addEventListener('lostpointercapture', () => { firing = false; });
 $('touch-reload').addEventListener('click', () => { reload = true; });
+$('touch-jump').addEventListener('pointerdown', startJump);
 
 function roomView() {
   const needsLogin = !code && admin.required && !admin.authenticated;
@@ -297,6 +368,7 @@ function roomView() {
   $('admin-bar').hidden = !!code || !admin.authenticated;
   $('setup').hidden = needsLogin;
   $('arena').disabled = !!code;
+  $('duration-field').hidden = !!code;
   $('clear-invite').hidden = !code;
   $('enter').textContent = code ? 'Join room & deploy' : 'Create room & deploy';
 }
@@ -349,7 +421,7 @@ $('setup').addEventListener('submit', async event => {
   const arena = $('arena').value;
   try {
     if (!code) {
-      ({ code } = await api('create', { arena }));
+      ({ code } = await api('create', { arena, minutes: Number($('duration').value) }));
       history.replaceState(null, '', '?room=' + encodeURIComponent(code));
       roomView();
     }
@@ -387,6 +459,7 @@ function leave(reason = '') {
   if (document.pointerLockElement) document.exitPointerLock();
   clearInput();
   others.clear();
+  tracers.clear();
   $('hud').hidden = $('share').hidden = true;
   $('lobby').hidden = false;
   $('lobby-status').textContent = reason;
@@ -461,7 +534,11 @@ async function init() {
       const room = await api('room?code=' + encodeURIComponent(code));
       $('arena').value = room.arena;
       showArena(room.arena);
-      $('lobby-status').textContent = room.count + (room.count === 1 ? ' player in this room.' : ' players in this room.');
+      if (room.teams.blue > room.teams.orange) {
+        $('setup').querySelector('input[value="orange"]').checked = true;
+      }
+      $('lobby-status').textContent = room.duration / 60 + ' min · Blue ' +
+        room.teams.blue + ' · Orange ' + room.teams.orange + ' · Pick the other color to compete.';
     }
     $('enter').disabled = false;
   } catch (error) {

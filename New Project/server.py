@@ -2,10 +2,12 @@ import argparse
 import json
 import math
 import os
+import random
 import secrets
 import socket
 import threading
 import time
+from collections import deque
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
@@ -22,6 +24,7 @@ TEAMS = ('blue', 'orange')
 SPAWNS = {'blue': [(1.7, 5), (1.7, 10.5), (1.7, 16)],
           'orange': [(22.3, 16), (22.3, 10.5), (22.3, 5)]}
 MATCH_SECONDS = 300
+ROUND_MINUTES = (2, 3, 5, 8, 10)
 ROOMS = {}
 LOCK = threading.Lock()
 ADMIN_USERNAME = os.environ.get('CROSSLINE_ADMIN_USERNAME', 'admin')
@@ -33,12 +36,15 @@ ADMIN_SESSIONS = {}
 LOGIN_FAILURES = []
 
 
-def reset_player(player, slot, now):
+def reset_player(player, slot, now, location=None):
     player['x'], player['z'] = SPAWNS[player['team']][slot % 3]
     player['z'] += (0, -.7, .7, 1.4)[slot // 3]
+    if location is not None:
+        player['x'], player['z'] = location
     player.update(yaw=math.pi / 2 if player['team'] == 'blue' else -math.pi / 2,
-                  pitch=0, hp=100, reload_until=0, dead_until=0, last_shot=0,
+                  y=0, vy=0, pitch=0, hp=100, reload_until=0, dead_until=0, last_shot=0,
                   protected_until=now + 1, updated=now)
+    player['history'] = deque([(now, player['x'], 0, player['z'])], maxlen=40)
     gun = WEAPONS[player['weapon']]
     player.update(ammo=gun['mag'], reserve=gun['reserve'])
 
@@ -48,6 +54,23 @@ def blocked(arena, x, z, radius=.24):
         return True
     return any(a - radius < x < a + w + radius and b - radius < z < b + d + radius
                for a, b, w, d in arena['walls'] + arena['cover'])
+
+
+def respawn_location(room, player):
+    arena = MAPS[room['arena']]
+    others = [p for p in room['players'].values() if p['hp']]
+    best = None
+    best_distance = -1
+    for _ in range(80):
+        x, z = random.uniform(.65, 23.35), random.uniform(.65, 20.35)
+        if blocked(arena, x, z, .48) or math.hypot(x-player['x'], z-player['z']) < 2:
+            continue
+        distance = min((math.hypot(x-p['x'], z-p['z']) for p in others), default=24)
+        if distance >= 3:
+            return x, z
+        if distance > best_distance:
+            best, best_distance = (x, z), distance
+    return best
 
 
 def ray_box(origin, direction, lower, upper):
@@ -64,26 +87,45 @@ def ray_box(origin, direction, lower, upper):
     return entry
 
 
-def shoot(room, player, now):
+def target_position(player, observed):
+    latest = (player['x'], player['y'], player['z'])
+    if observed is None:
+        return latest
+    previous = None
+    for sample in player['history']:
+        if sample[0] >= observed:
+            if previous is None:
+                return sample[1:]
+            weight = (observed - previous[0]) / (sample[0] - previous[0])
+            return tuple(a + (b-a)*weight for a, b in zip(previous[1:], sample[1:]))
+        previous = sample
+    return latest
+
+
+def shoot(room, player, now, observed):
     gun = WEAPONS[player['weapon']]
     if not player['ammo'] or player['reload_until'] or now - player['last_shot'] < gun['delay']:
         return
     player['last_shot'] = now
     player['ammo'] -= 1
-    origin = (player['x'], 1.58, player['z'])
+    origin = (player['x'], 1.58 + player['y'], player['z'])
     yaw, pitch = player['yaw'], player['pitch']
     direction = (math.sin(yaw) * math.cos(pitch), math.sin(pitch), math.cos(yaw) * math.cos(pitch))
     distance = gun['range']
     arena = MAPS[room['arena']]
-    for boxes, height in ((arena['walls'], 3.35), (arena['cover'], 1.24)):
+    bounds = [(-.23, -.24, 24.46, .24), (-.23, 21, 24.46, .24),
+              (-.23, 0, .23, 21), (24, 0, .23, 21)]
+    for boxes, height in ((arena['walls'], 3.35), (arena['cover'], 1.24), (bounds, 2.45)):
         for x, z, w, d in boxes:
             distance = min(distance, ray_box(origin, direction, (x, 0, z), (x+w, height, z+d)))
+    if direction[1] < 0:
+        distance = min(distance, -origin[1] / direction[1])
     target = None
     for other in room['players'].values():
         if not other['hp'] or other['team'] == player['team'] or other['protected_until'] > now:
             continue
-        x, z = other['x'], other['z']
-        hit = ray_box(origin, direction, (x-.32, .05, z-.32), (x+.32, 1.82, z+.32))
+        x, y, z = target_position(other, observed)
+        hit = ray_box(origin, direction, (x-.34, y+.05, z-.34), (x+.34, y+1.82, z+.34))
         if hit < distance:
             target, distance = other, hit
     if target:
@@ -92,11 +134,15 @@ def shoot(room, player, now):
         player['hits'] += 1
         if not target['hp']:
             target['deaths'] += 1
-            target['dead_until'] = now + 3
+            target['dead_until'] = now + 2
             player['kills'] += 1
             room['score'][player['team']] += 1
             room['feed'].append([player['name'], target['name'], player['team']])
             room['feed'] = room['feed'][-5:]
+    end = [o + d * distance for o, d in zip(origin, direction)]
+    player['tracer'] = [origin, end]
+    if not player['ammo'] and player['reserve']:
+        player['reload_until'] = now + gun['reload']
 
 
 def advance(room, now):
@@ -104,7 +150,7 @@ def advance(room, now):
         if now - room['players'][token]['seen'] > 15:
             del room['players'][token]
     if now >= room['end'] + 8:
-        room.update(end=now + MATCH_SECONDS, score=dict.fromkeys(TEAMS, 0), feed=[])
+        room.update(end=now + room['duration'], score=dict.fromkeys(TEAMS, 0), feed=[])
         for p in room['players'].values():
             p.update(kills=0, deaths=0)
             reset_player(p, p['slot'], now)
@@ -112,7 +158,7 @@ def advance(room, now):
         return
     for p in room['players'].values():
         if p['dead_until'] and now >= p['dead_until']:
-            reset_player(p, p['slot'], now)
+            reset_player(p, p['slot'], now, respawn_location(room, p))
         if p['reload_until'] and now >= p['reload_until']:
             amount = min(WEAPONS[p['weapon']]['mag'] - p['ammo'], p['reserve'])
             p['ammo'] += amount
@@ -126,37 +172,48 @@ def number(data, key, lo, hi):
 
 
 def input_player(room, p, data, now):
-    dt = min(.12, now - p['updated'])
+    dt = min(.35, now - p['updated'])
     p.update(updated=now, seen=now)
     if not p['hp'] or now >= room['end']:
         return
     p['yaw'] = number(data, 'yaw', -math.pi, math.pi)
     p['pitch'] = number(data, 'pitch', -1.25, 1.25)
     forward, side = number(data, 'forward', -1, 1), number(data, 'side', -1, 1)
-    speed = (5.4 if data.get('sprint') is True else 3.65) * dt / max(1, math.hypot(forward, side))
+    speed = (5.4 if data.get('sprint') is True else 3.65) / max(1, math.hypot(forward, side))
     s, c = math.sin(p['yaw']), math.cos(p['yaw'])
-    x = p['x'] + (s * forward + c * side) * speed
-    z = p['z'] + (c * forward - s * side) * speed
     arena = MAPS[room['arena']]
-    if not blocked(arena, x, p['z']):
-        p['x'] = x
-    if not blocked(arena, p['x'], z):
-        p['z'] = z
+    if data.get('jump') is True and p['y'] == 0:
+        p['vy'] = 4.8
+    while dt > 0:
+        step = min(dt, .025)
+        dt -= step
+        x = p['x'] + (s * forward + c * side) * speed * step
+        z = p['z'] + (c * forward - s * side) * speed * step
+        if not blocked(arena, x, p['z']):
+            p['x'] = x
+        if not blocked(arena, p['x'], z):
+            p['z'] = z
+        p['y'] = max(0, p['y'] + p['vy'] * step - 6 * step * step)
+        p['vy'] = p['vy'] - 12 * step if p['y'] else 0
     gun = WEAPONS[p['weapon']]
+    p['history'].append((now, p['x'], p['y'], p['z']))
     if data.get('reload') is True and not p['reload_until'] and p['reserve'] and p['ammo'] < gun['mag']:
         p['reload_until'] = now + gun['reload']
     if data.get('fire') is True:
-        shoot(room, p, now)
+        observed = number(data, 'observed', now-.25, now) or None
+        shoot(room, p, now, observed)
 
 
-PUBLIC_FIELDS = ('id', 'name', 'team', 'body', 'outfit', 'weapon', 'x', 'z', 'yaw', 'hp', 'kills', 'deaths')
+PUBLIC_FIELDS = ('id', 'name', 'team', 'body', 'outfit', 'weapon', 'x', 'y', 'z', 'yaw', 'hp', 'kills', 'deaths')
 
 
 def snapshot(room, p, now):
-    return dict(arena=room['arena'], score=room['score'], time=max(0, math.ceil(room['end']-now)),
+    return dict(arena=room['arena'], score=room['score'], sampled=now, time=max(0, math.ceil(room['end']-now)),
                 intermission=max(0, math.ceil(room['end']+8-now)) if now >= room['end'] else 0,
-                feed=room['feed'], players=[{k: q[k] for k in PUBLIC_FIELDS}
+                feed=room['feed'], duration=room['duration'], players=[{k: q[k] for k in PUBLIC_FIELDS}
                                            for q in room['players'].values()],
+                shots=[[q['id'], q['last_shot'], q['tracer']] for q in room['players'].values()
+                       if q['last_shot'] and now - q['last_shot'] < .35],
                 self=dict(id=p['id'], ammo=p['ammo'], reserve=p['reserve'], hits=p['hits'],
                           hurt=p['hurt'], shot=p['last_shot'], pitch=p['pitch'],
                           reload=max(0, p['reload_until']-now), respawn=max(0, p['dead_until']-now)))
@@ -241,7 +298,9 @@ class Handler(SimpleHTTPRequestHandler):
             room = ROOMS.get(code)
             if room:
                 advance(room, time.monotonic())
-                data = dict(arena=room['arena'], count=len(room['players']))
+                data = dict(arena=room['arena'], count=len(room['players']), duration=room['duration'],
+                            teams={team: sum(p['team'] == team for p in room['players'].values())
+                                   for team in TEAMS})
             else:
                 data = dict(error='Room not found. Check the invitation link.')
         self.reply(data, 200 if room else 404)
@@ -281,6 +340,9 @@ class Handler(SimpleHTTPRequestHandler):
             arena = data.get('arena')
             if not isinstance(arena, str) or arena not in MAPS:
                 return dict(error='Choose a valid arena.'), 400
+            minutes = data.get('minutes', MATCH_SECONDS // 60)
+            if type(minutes) is not int or minutes not in ROUND_MINUTES:
+                return dict(error='Choose a valid round duration.'), 400
             for code, room in list(ROOMS.items()):
                 advance(room, now)
                 if not room['players'] and now - room['active'] > 1800:
@@ -288,7 +350,7 @@ class Handler(SimpleHTTPRequestHandler):
             if len(ROOMS) >= 128:
                 return dict(error='The server has reached its room limit.'), 503
             code = secrets.token_hex(4)
-            ROOMS[code] = dict(arena=arena, players={}, end=now+MATCH_SECONDS, active=now,
+            ROOMS[code] = dict(arena=arena, players={}, duration=minutes*60, end=now+minutes*60, active=now,
                                score=dict.fromkeys(TEAMS, 0), feed=[])
             return dict(code=code), 200
         code = data.get('code')
@@ -304,7 +366,7 @@ class Handler(SimpleHTTPRequestHandler):
                     or not isinstance(weapon, str) or weapon not in WEAPONS):
                 return dict(error='Invalid loadout.'), 400
             if not room['players']:
-                room.update(end=now+MATCH_SECONDS, score=dict.fromkeys(TEAMS, 0), feed=[])
+                room.update(end=now+room['duration'], score=dict.fromkeys(TEAMS, 0), feed=[])
             name = data.get('name')
             name = name.strip()[:20] if isinstance(name, str) else ''
             token = secrets.token_urlsafe(24)

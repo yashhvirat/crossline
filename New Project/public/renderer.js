@@ -73,9 +73,9 @@ const outfits = {
   Sand: ['#a49173', '#675944', '#4a4035']
 };
 function avatar(mesh, player, time) {
-  const { x, z, yaw, body, outfit, team } = player;
+  const { x, y, z, yaw, body, outfit, team } = player;
   const s = Math.sin(yaw), c = Math.cos(yaw);
-  const transform = (a, b, d) => [x + a*c + d*s, b, z - a*s + d*c];
+  const transform = (a, b, d) => [x + a*c + d*s, y + b, z - a*s + d*c];
   const add = (...args) => box(mesh, ...args, 0, transform);
   const [shirt, pants, vest] = outfits[outfit];
   const band = team === 'blue' ? '#48b8ff' : '#ff8f46';
@@ -107,6 +107,20 @@ function avatar(mesh, player, time) {
   add(-.11, 1.595, .103, .22, .046, .022, '#4c5049');
   add(.09, 1.07, .19, .105, .105, .34, '#353b3a');
   add(.123, 1.109, .51, .04, .044, .20, '#252c2b');
+}
+
+function tracer(mesh, [origin, end], own) {
+  const [x, y, z] = origin;
+  const [dx, dy, dz] = end.map((coordinate, axis) => coordinate - origin[axis]);
+  const length = Math.hypot(dx, dy, dz);
+  const start = own ? 1.35 : .42;
+  if (length <= start) return;
+  const yaw = Math.atan2(dx, dz);
+  const rightX = Math.cos(yaw), rightZ = -Math.sin(yaw);
+  const transform = (a, b, d) => [x + a*rightX + dx*d/length,
+    y + b + dy*d/length, z + a*rightZ + dz*d/length];
+  box(mesh, -.016, -.016, start, .032, .032, length-start, '#ffe3a0', 0, transform);
+  box(mesh, -.075, -.075, length-.07, .15, .15, .15, '#ffd279', 0, transform);
 }
 
 export function makeRenderer(canvas) {
@@ -202,8 +216,8 @@ export function makeRenderer(canvas) {
       upload(world, mesh, gl.STATIC_DRAW);
       worldCount = mesh.length / 9;
     },
-    render(view, players, time, gun) {
-      const scale = Math.min(devicePixelRatio || 1, 1.6, 1800 / Math.max(1, canvas.clientWidth));
+    render(view, players, time, gun, shots = [], ownId) {
+      const scale = Math.min(devicePixelRatio || 1, 1.25, 1600 / Math.max(1, canvas.clientWidth));
       const width = Math.max(1, Math.round(canvas.clientWidth * scale));
       const height = Math.max(1, Math.round(canvas.clientHeight * scale));
       if (canvas.width !== width || canvas.height !== height) {
@@ -221,6 +235,7 @@ export function makeRenderer(canvas) {
       draw(world, worldCount);
       const mesh = [];
       for (const player of players) avatar(mesh, player, time);
+      for (const shot of shots) tracer(mesh, shot.points, shot.id === ownId);
       if (mesh.length) {
         upload(moving, mesh, gl.DYNAMIC_DRAW);
         draw(moving, mesh.length / 9);
@@ -241,7 +256,11 @@ export function makeRenderer(canvas) {
       if (gun.name === 'Scout') add(.051,-.078,.36,.074,.069,.18,'#2d3533');
       add(.104,-.204,.28,.097,.073,.16,'#665243');
       add(.003,-.197,.46,.105,.067,.13,'#685243');
-      if (gun.recoil > .70) add(.047,-.149,.61+size,.10,.079,.12,'#ffd280');
+      if (gun.recoil > .45) {
+        add(.035,-.153,.60+size,.12,.09,.15,'#ffb044');
+        add(.063,-.128,.64+size,.066,.042,.18,'#fff2b1');
+        add(.084,-.187,.62+size,.023,.16,.045,'#ffd27a');
+      }
       upload(moving, model, gl.DYNAMIC_DRAW);
       draw(moving, model.length / 9);
     }
