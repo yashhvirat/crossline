@@ -19,6 +19,8 @@ If a second device cannot connect, try opening the LAN URL printed by the server
 
 The free service spins down after 15 minutes without traffic. The next visit can take about a minute to load. When the process restarts, active rooms and admin sessions are cleared. The admin credential stays in Render's environment settings.
 
+If Render cannot open `server.py`, check that its configured branch contains both `server.py` and `public/`. Leave **Root Directory** blank when those are at the repository root. If they are under a folder such as `crossline/`, set **Root Directory** to `crossline` (or set `rootDir: crossline` in the Blueprint), then deploy the latest commit.
+
 For a local admin-login test, set `CROSSLINE_ADMIN_PASSWORD` in the terminal before starting the server. Normal LAN hosting remains open when the password is unset. Hosted mode requires a configured password and uses an HTTPS-only admin cookie.
 
 ## Controls
