@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <title>Crossline | Private Arena</title>
-<link rel="stylesheet" href="style.css?v=room-settings">
-<script type="module" src="game.js?v=third-person"></script>
+<link rel="stylesheet" href="style.css?v=armory">
+<script type="module" src="game.js?v=armory"></script>
 </head>
 <body>
 <canvas id="scene" aria-label="3D arena"></canvas>
@@ -23,21 +23,26 @@
     <button id="create-room" class="primary" type="button" disabled>Create room</button>
     <form id="setup" hidden aria-labelledby="setup-title">
       <h2 id="setup-title">Room settings</h2>
-      <label id="arena-field">Arena<select id="arena"><option>Depot</option><option>Quarry</option><option>Courtyard</option></select></label>
+      <label id="arena-field">Arena<select id="arena"><option>Warehouse</option><option>Depot</option><option>Quarry</option><option>Courtyard</option></select></label>
       <label>Call sign<input id="name" maxlength="20" placeholder="Operator" autocomplete="nickname"></label>
-      <label id="duration-field">Round duration<select id="duration"><option value="2">2 minutes</option><option value="3">3 minutes</option><option value="5" selected>5 minutes</option><option value="8">8 minutes</option><option value="10">10 minutes</option></select></label>
+      <label id="format-field">Match format<select id="format"><option value="4v4">Red vs Blue · 4v4</option><option value="classic">Six-team TDM</option></select></label>
+      <label id="duration-field">Round duration<select id="duration"><option value="2">2 minutes</option><option value="3">3 minutes</option><option value="5">5 minutes</option><option value="8">8 minutes</option><option value="10" selected>10 minutes</option></select></label>
+      <label id="score-field">Score limit<select id="score-limit"><option value="0">Timed match</option><option value="15">15 eliminations</option><option value="25">25 eliminations</option><option value="40" selected>40 eliminations</option></select></label>
+      <label id="respawn-field">Respawn delay<select id="respawn-delay"><option value="1">1 second</option><option value="2" selected>2 seconds</option><option value="3">3 seconds</option><option value="5">5 seconds</option></select></label>
+      <label id="bots-field">Bot difficulty<select id="bots"><option value="">Off</option><option value="easy">Easy</option><option value="normal">Normal</option><option value="hard">Hard</option></select></label>
       <label>Team color<select id="team" required></select></label>
       <div class="loadout">
         <label>Character<select id="body" required></select></label>
         <label>Outfit<select id="outfit" required></select></label>
-        <label>Weapon<select id="weapon" required></select></label>
+        <label>Primary weapon<select id="weapon" required></select></label>
       </div>
+      <p id="weapon-preview"></p>
       <button id="enter" class="primary" type="submit" disabled>Open waiting lobby</button>
       <button id="clear-invite" type="button">Back</button>
     </form>
     <p id="lobby-status" role="status"></p>
   </main>
-  <footer>UP TO 12 PLAYERS <span></span> 3 ARENAS</footer>
+  <footer><label>Graphics<select id="graphics"><option>Auto</option><option>Low</option><option>Medium</option><option>High</option><option>Ultra</option></select></label><label>Look sensitivity<input id="sensitivity" type="range" min="50" max="180" value="100"></label><label>ADS sensitivity<input id="ads-sensitivity" type="range" min="25" max="120" value="60"></label><label>Combat volume<input id="combat-volume" type="range" min="0" max="100" value="75"></label><label>Movement volume<input id="steps-volume" type="range" min="0" max="100" value="75"></label><button id="fullscreen" type="button">Fullscreen</button></footer>
 </div>
 <main id="hud" hidden>
   <div class="room-controls"><button id="invite">Invite</button><button id="leave">Leave</button></div>
@@ -58,17 +63,21 @@
     </div>
   </section>
   <div id="combat" hidden>
+  <div class="radar"><canvas id="minimap" width="144" height="126" aria-label="Arena map showing you and your teammates"></canvas><small>TEAM MAP</small></div>
   <div class="match"><div><strong id="timer">5:00</strong><small id="map-name"></small></div><div id="scores" aria-label="Team scores"></div></div>
   <div id="feed"></div>
   <div id="reticle" aria-hidden="true"><span></span></div>
   <div id="damage"></div>
+  <div id="damage-arrow" aria-hidden="true" hidden></div>
   <div id="notice" role="status"></div>
+  <section id="scoreboard" aria-label="Match scoreboard" hidden><h2>Match scoreboard</h2><table><thead><tr><th>Operator</th><th>Team</th><th>Elims</th><th>Deaths</th><th>Assists</th></tr></thead><tbody id="scoreboard-rows"></tbody></table></section>
   <div class="vitals"><small id="your-team"></small><strong id="hp">100</strong><span> HP</span><progress id="health" max="100" value="100"></progress></div>
-  <div class="ammo"><small id="gun-name"></small><strong id="ammo">30</strong><span id="reserve"> / 90</span><small id="ammo-status"></small></div>
-  <div id="pause" class="overlay" hidden><div class="panel"><p class="eyebrow">MATCH IN PROGRESS</p><h2>Ready to deploy?</h2><p>WASD to move · Mouse to aim · Click to fire<br>Space to jump · R to reload · Shift to sprint<br>Esc to release the mouse</p><button id="resume" class="primary">Capture mouse</button><p id="capture-status" role="status"></p></div></div>
-  <div id="touch" hidden><div id="stick" aria-label="Move"><i></i></div><div id="look" aria-label="Drag to aim"></div><button id="touch-fire">Fire</button><button id="touch-jump">Jump</button><button id="touch-reload">Reload</button></div>
+  <div class="ammo"><small id="gun-name"></small><strong id="ammo">30</strong><span id="reserve"> / 90</span><small id="other-weapon"></small><small id="ammo-status"></small><progress id="reload-progress" value="0" max="1" aria-label="Reload progress" hidden></progress></div>
+  <div id="pause" class="overlay" hidden><div class="panel"><p class="eyebrow">MATCH IN PROGRESS</p><h2>Ready to deploy?</h2><p>WASD to move · Left click to fire · Right click to aim<br>Space to jump · Shift to sprint · C to crouch · Z to go prone<br>Q / E to peek · V to switch shoulders · 1 / 2 to swap weapons<br>R to reload · Tab for scores · Esc to release the mouse</p><button id="resume" class="primary">Capture mouse</button><p id="capture-status" role="status"></p></div></div>
+  <div id="touch" hidden><div id="stick" aria-label="Move"><i></i></div><div id="look" aria-label="Drag to aim"></div><div class="touch-tactics"><button id="touch-score">Scores</button><button id="touch-stance">Stance</button><button id="touch-swap">Swap</button></div><button id="touch-fire">Fire</button><button id="touch-ads" aria-pressed="false">Aim</button><button id="touch-jump">Jump</button><button id="touch-reload">Reload</button></div>
   </div>
   <div id="share" class="overlay" hidden><div class="panel"><h2>Invite players</h2><p>Anyone with this link can join the private lobby before the host starts the match.</p><input id="link" aria-label="Room link" readonly><label id="address-field" hidden>Host address<select id="address"></select></label><div class="share-buttons"><button id="copy" class="primary">Copy link</button><button id="close-share">Close</button></div><p id="copy-status" role="status"></p></div></div>
 </main>
+<output id="diagnostics" hidden aria-label="Client diagnostics"></output>
 </body>
 </html>

@@ -6,7 +6,7 @@ services:
     buildCommand: >-
       python -c "from pathlib import Path; missing = [name for name in ('server.py', 'public/index.html', 'public/maps.json', 'public/teams.json') if not Path(name).is_file()]; raise SystemExit('Crossline files missing from Render Root Directory: ' + ', '.join(missing) if missing else 0)"
     startCommand: python -B server.py
-    healthCheckPath: /
+    healthCheckPath: /healthz
     envVars:
       - key: CROSSLINE_REQUIRE_ADMIN
         value: "1"

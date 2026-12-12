@@ -1,8 +1,10 @@
 # Crossline
 
-Crossline is a free, browser-based private third-person team deathmatch game for up to 12 players per room. It runs on a LAN or on a hosted Python service. It includes three original 3D arenas, six color teams, two animated character models, three outfits, and three weapon loadouts. The host can set rounds to 2, 3, 5, 8, or 10 minutes.
+Crossline is a browser-based private third-person team deathmatch game. The default match is Red vs Blue 4v4, first to 40 eliminations or ten minutes. It includes four original arenas, a six-team option, two procedural character models, three outfits, four primary weapons, and a sidearm. See [Deployment](DEPLOYMENT.md) and the [performance report](PERFORMANCE_REPORT.md) for free-hosting limits and measurements.
 
 ## Start a match
+
+For a solo test without signing in, run `python server.py --local-test` and open `http://localhost:8000`. Create a room, then select **Start practice**. To test combat with a second player, open the invite link in another tab on this computer and pick a different team before starting. This mode only listens on this computer and is unavailable on Render. If port 8000 is busy, add `--port 8080` and use `http://localhost:8080`.
 
 1. On the host computer, run `python server.py` from this folder. Python 3.10 or newer is sufficient. Leave the server running during play.
 2. Open `http://localhost:8000` in a browser with WebGL enabled and select **Create room**. In **Room settings**, pick an arena, round length, call sign, team color, character, outfit, and weapon, then select **Open waiting lobby**.
@@ -30,6 +32,12 @@ For a local admin-login test, set `CROSSLINE_ADMIN_PASSWORD` in the terminal bef
 | --- | --- | --- |
 | Move | WASD | Left joystick |
 | Aim | Mouse after selecting **Capture mouse** | Drag on the right side |
+| Aim down sights | Right mouse button | **Aim** |
+| Switch shoulder | V | |
+| Peek left or right | Q or E | |
+| Crouch or lie prone | C or Z | **Stance** |
+| Switch weapon | 1 or 2 | **Swap** |
+| Scoreboard | Hold Tab | **Scores** |
 | Fire | Left mouse button | Hold **Fire** |
 | Reload | R | **Reload** |
 | Jump | Space | **Jump** |
@@ -42,4 +50,10 @@ Empty magazines automatically reload when reserve ammo remains. Muzzle flashes a
 
 The camera follows behind your character and moves in close near walls. Aim using the crosshair. Your shots still originate at the character, so cover can block them even when the camera gives you a view around a corner.
 
-Geometry, materials, and audio are generated in code. The game has no external asset, package, or CDN dependencies. Character art is stylized 3D with tactical silhouettes and textured materials. Rooms live in server memory and reset when the server stops.
+The team map shows arena cover, your facing direction, and live teammates. The host can set the score limit and respawn delay. Optional Easy, Normal, or Hard bots fill up to two empty seats for the round. The Breach shotgun joins the Carbine, SMG and Scout as primary choices. Every player also carries a Sidearm with its own magazine.
+
+## Material credits
+
+Crossline's arenas use [Worn Asphalt](https://polyhaven.com/a/worn_asphalt), [Concrete Layers](https://polyhaven.com/a/concrete_layers), [Brick Wall 005](https://polyhaven.com/a/brick_wall_005), [Wood Planks Dirt](https://polyhaven.com/a/wood_planks_dirt), [Sandy Gravel](https://polyhaven.com/a/sandy_gravel), and [Brick Pavement](https://polyhaven.com/a/brick_pavement) from [Poly Haven](https://polyhaven.com/license), provided under CC0. Copies are bundled in `public/materials/`.
+
+Geometry, character art, and audio are generated in code. The photographic material files are bundled with the game, so it can run without external package or CDN dependencies. Rooms live in server memory and reset when the server stops.
